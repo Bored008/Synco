@@ -1,0 +1,19 @@
+# Local binaries / reference installers (do not commit)
+*.exe
+*.apk
+*.zip
+
+# Android / Gradle build outputs
+.gradle/
+build/
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+local.properties
+
+# IDE files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
