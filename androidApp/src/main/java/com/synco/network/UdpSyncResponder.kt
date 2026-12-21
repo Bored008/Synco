@@ -23,9 +23,10 @@ class UdpSyncResponder(
         check(running.compareAndSet(false, true)) { "UdpSyncResponder is already running" }
         var sock: DatagramSocket? = null
         try {
+            val bindAddress = InetSocketAddress(this@UdpSyncResponder.port)
             sock = DatagramSocket(null).apply {
                 reuseAddress = true
-                bind(InetSocketAddress(port))
+                bind(bindAddress)
             }
             socket = sock
             val buffer = ByteArray(WireProtocol.SYNC_PACKET_BYTES)
