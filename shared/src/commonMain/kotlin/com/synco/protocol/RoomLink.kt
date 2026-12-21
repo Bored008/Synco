@@ -46,11 +46,15 @@ data class RoomLink(
             val remainder = trimmed.substring(SCHEME.length)
             if (remainder.isEmpty()) return null
 
-            val queryIndex = remainder.indexOf('?')
-            val authority = if (queryIndex >= 0) remainder.substring(0, queryIndex) else remainder
-            val query = if (queryIndex >= 0) remainder.substring(queryIndex + 1) else null
+            val fragmentIndex = remainder.indexOf('#')
+            val withoutFragment = if (fragmentIndex >= 0) remainder.substring(0, fragmentIndex) else remainder
+            if (withoutFragment.isEmpty()) return null
 
-            if (authority.isEmpty() || '/' in authority || '#' in authority || '@' in authority) {
+            val queryIndex = withoutFragment.indexOf('?')
+            val authority = if (queryIndex >= 0) withoutFragment.substring(0, queryIndex) else withoutFragment
+            val query = if (queryIndex >= 0) withoutFragment.substring(queryIndex + 1) else null
+
+            if (authority.isEmpty() || '/' in authority || '@' in authority) {
                 return null
             }
 
@@ -116,6 +120,8 @@ data class RoomLink(
                 return false
             }
             if (":::" in host) return false
+            val firstDoubleColon = host.indexOf("::")
+            if (firstDoubleColon >= 0 && host.indexOf("::", firstDoubleColon + 2) >= 0) return false
             return true
         }
 
