@@ -169,12 +169,14 @@ class NsdDiscovery(context: Context) {
             }
 
             override fun onServiceLost(service: NsdServiceInfo) {
+                val active = synchronized(lock) {
+                    discovering.get() && discoveryGeneration == sessionGeneration
+                }
+                if (!active) return
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     unregisterInfoCallback(service.serviceName)
                 }
-                if (discovering.get()) {
-                    onRoomLost(service.serviceName)
-                }
+                onRoomLost(service.serviceName)
             }
 
             override fun onDiscoveryStopped(serviceType: String) {
