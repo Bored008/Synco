@@ -142,6 +142,19 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         nsdDiscovery = NsdDiscovery(applicationContext)
         checkForAppUpdate()
+        lifecycleScope.launch {
+            ListenerAudioService.status.collect { listenerStatus ->
+                if (listenerStatus != null) {
+                    listenerActive = true
+                    if (!hostActive) {
+                        connectionStatus = listenerStatus
+                    }
+                } else if (listenerActive && !hostActive) {
+                    listenerActive = false
+                    connectionStatus = "Idle"
+                }
+            }
+        }
 
         setContent {
             MaterialTheme {
