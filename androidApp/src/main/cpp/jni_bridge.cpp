@@ -6,6 +6,7 @@
 #include "opus_codec.h"
 
 namespace {
+std::mutex gPlayerMutex;
 std::unique_ptr<synco::OboePlayer> gPlayer;
 std::mutex gOpusMutex;
 std::unique_ptr<synco::OpusCodec> gOpus;
@@ -22,6 +23,7 @@ extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_com_synco_audio_NativeAudioBridge_nativeStart(JNIEnv* /*env*/, jobject /*thiz*/) {
+    std::lock_guard<std::mutex> lock(gPlayerMutex);
     if (!gPlayer) {
         gPlayer = std::make_unique<synco::OboePlayer>();
     }
@@ -30,6 +32,7 @@ Java_com_synco_audio_NativeAudioBridge_nativeStart(JNIEnv* /*env*/, jobject /*th
 
 JNIEXPORT void JNICALL
 Java_com_synco_audio_NativeAudioBridge_nativeStop(JNIEnv* /*env*/, jobject /*thiz*/) {
+    std::lock_guard<std::mutex> lock(gPlayerMutex);
     if (gPlayer) {
         gPlayer->stop();
         gPlayer.reset();
@@ -43,7 +46,9 @@ Java_com_synco_audio_NativeAudioBridge_nativeEnqueuePcm(
     jfloatArray pcm,
     jint length
 ) {
-    if (!gPlayer || !pcm || length <= 0) return 0;
+    if (!pcm || length <= 0) return 0;
+    std::lock_guard<std::mutex> lock(gPlayerMutex);
+    if (!gPlayer) return 0;
     jfloat* data = env->GetFloatArrayElements(pcm, nullptr);
     if (!data) return 0;
     const size_t written = gPlayer->enqueuePcm(data, static_cast<size_t>(length));
@@ -57,6 +62,7 @@ Java_com_synco_audio_NativeAudioBridge_nativeSetDriftRatio(
     jobject /*thiz*/,
     jdouble ratio
 ) {
+    std::lock_guard<std::mutex> lock(gPlayerMutex);
     if (gPlayer) {
         gPlayer->setDriftRatio(ratio);
     }
@@ -68,6 +74,7 @@ Java_com_synco_audio_NativeAudioBridge_nativeSetGain(
     jobject /*thiz*/,
     jfloat gain
 ) {
+    std::lock_guard<std::mutex> lock(gPlayerMutex);
     if (gPlayer) {
         gPlayer->setGain(gain);
     }
@@ -75,6 +82,7 @@ Java_com_synco_audio_NativeAudioBridge_nativeSetGain(
 
 JNIEXPORT void JNICALL
 Java_com_synco_audio_NativeAudioBridge_nativeClearBuffer(JNIEnv* /*env*/, jobject /*thiz*/) {
+    std::lock_guard<std::mutex> lock(gPlayerMutex);
     if (gPlayer) {
         gPlayer->clearBuffer();
     }
