@@ -18,16 +18,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.synco.audio.NativeAudioBridge
 import com.synco.network.NsdDiscovery
 import com.synco.protocol.ControlMessage
@@ -36,6 +41,10 @@ import com.synco.protocol.WireProtocol
 import com.synco.service.HostAudioService
 import com.synco.service.ListenerAudioService
 import com.synco.ui.SyncoScreen
+import com.synco.update.AppUpdater
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -53,6 +62,10 @@ class MainActivity : ComponentActivity() {
     private var connectionStatus by mutableStateOf("Idle")
     private var roomLink by mutableStateOf<String?>(null)
     private var discoveredRoomsMap by mutableStateOf<Map<String, NsdDiscovery.DiscoveredRoom>>(emptyMap())
+    private var availableUpdate by mutableStateOf<AppUpdater.UpdateInfo?>(null)
+    private var updateDownloading by mutableStateOf(false)
+    private var updateProgress by mutableIntStateOf(0)
+    private var updateError by mutableStateOf<String?>(null)
 
     private lateinit var nsdDiscovery: NsdDiscovery
 
@@ -126,6 +139,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         nsdDiscovery = NsdDiscovery(applicationContext)
+        checkForAppUpdate()
 
         setContent {
             MaterialTheme {
@@ -155,6 +169,61 @@ class MainActivity : ComponentActivity() {
                             roomLink = roomLink,
                             discoveredRooms = discoveredRoomsMap.keys.sorted(),
                             onSelectRoom = { roomName -> onRoomSelected(roomName) },
+                        )
+                    }
+
+                    availableUpdate?.let { update ->
+                        AlertDialog(
+                            onDismissRequest = {
+                                if (!updateDownloading) {
+                                    availableUpdate = null
+                                    updateError = null
+                                }
+                            },
+                            title = { Text("Update available") },
+                            text = {
+                                Column {
+                                    Text("New Synco build ${update.shortSha} (${update.formattedSizeMb}) is ready.")
+                                    if (updateDownloading) {
+                                        LinearProgressIndicator(
+                                            progress = { updateProgress / 100f },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 12.dp),
+                                        )
+                                        Text(
+                                            text = "Downloading... $updateProgress%",
+                                            modifier = Modifier.padding(top = 6.dp),
+                                        )
+                                    }
+                                    updateError?.let { message ->
+                                        Text(
+                                            text = message,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(top = 8.dp),
+                                        )
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    enabled = !updateDownloading,
+                                    onClick = { startAppUpdate(update) },
+                                ) {
+                                    Text(if (updateDownloading) "Downloading..." else "Update")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    enabled = !updateDownloading,
+                                    onClick = {
+                                        availableUpdate = null
+                                        updateError = null
+                                    },
+                                ) {
+                                    Text("Later")
+                                }
+                            },
                         )
                     }
                 }
@@ -297,5 +366,43 @@ class MainActivity : ComponentActivity() {
         !NativeAudioBridge.isAvailable() -> "awaiting NDK build"
         NativeAudioBridge.nativeIsUsingOpus() -> "Oboe + Opus"
         else -> "Oboe loaded (Opus unavailable)"
+    }
+
+    private fun checkForAppUpdate() {
+        lifecycleScope.launch {
+            val update = withContext(Dispatchers.IO) {
+                AppUpdater.checkForUpdate()
+            } ?: return@launch
+            availableUpdate = update
+            updateError = null
+            AppUpdater.postUpdateNotification(applicationContext, update)
+        }
+    }
+
+    private fun startAppUpdate(update: AppUpdater.UpdateInfo) {
+        if (!AppUpdater.canRequestPackageInstalls(this)) {
+            updateError = "Allow 'Install unknown apps' for Synco, then tap Update again."
+            AppUpdater.openInstallUnknownAppsSettings(this)
+            return
+        }
+
+        updateDownloading = true
+        updateProgress = 0
+        updateError = null
+
+        lifecycleScope.launch {
+            try {
+                val apkFile = withContext(Dispatchers.IO) {
+                    AppUpdater.downloadApk(applicationContext, update) { percent ->
+                        runOnUiThread { updateProgress = percent }
+                    }
+                }
+                updateDownloading = false
+                AppUpdater.launchInstaller(applicationContext, apkFile)
+            } catch (e: Exception) {
+                updateDownloading = false
+                updateError = e.message ?: "Failed to download update."
+            }
+        }
     }
 }

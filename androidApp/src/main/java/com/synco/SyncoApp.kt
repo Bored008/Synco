@@ -15,9 +15,17 @@ class SyncoApp : Application() {
                 NotificationManager.IMPORTANCE_LOW
             )
         )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_UPDATES,
+                "App Updates",
+                NotificationManager.IMPORTANCE_DEFAULT
+            )
+        )
     }
 
     companion object {
         const val CHANNEL_AUDIO_SYNC = "synco_audio_sync"
+        const val CHANNEL_UPDATES = "synco_updates"
     }
 }

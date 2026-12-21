@@ -16,6 +16,21 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
+        val gitSha = System.getenv("GITHUB_SHA")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: runCatching {
+                providers.exec {
+                    commandLine("git", "rev-parse", "HEAD")
+                }.standardOutput.asText.get().trim()
+            }.getOrDefault("")
+        buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
+        buildConfigField(
+            "String",
+            "UPDATE_RELEASE_API_URL",
+            "\"https://api.github.com/repos/Bored008/Synco/releases/tags/latest\"",
+        )
+
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++17", "-O3", "-Wall", "-Wextra")
@@ -49,6 +64,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
         prefab = true
     }
 
