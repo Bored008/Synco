@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -57,7 +58,9 @@ fun SyncoScreen(
     connectionStatus: String = "Idle",
     roomLink: String? = null,
     discoveredRooms: List<String> = emptyList(),
-    onSelectRoom: (String) -> Unit = {}
+    onSelectRoom: (String) -> Unit = {},
+    isHosting: Boolean = false,
+    onStopHost: () -> Unit = {}
 ) {
     var earbudOffsetMs by remember { mutableFloatStateOf(0f) }
     val scrollState = rememberScrollState()
@@ -145,17 +148,36 @@ fun SyncoScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Button(
-                            onClick = onStartHost,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text(
-                                text = "Host Room",
-                                style = MaterialTheme.typography.labelLarge
-                            )
+                        if (isHosting) {
+                            Button(
+                                onClick = onStopHost,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                )
+                            ) {
+                                Text(
+                                    text = "End Hosting",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = onStartHost,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(
+                                    text = "Host Room",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
                         }
                         OutlinedButton(
                             onClick = onStartListener,

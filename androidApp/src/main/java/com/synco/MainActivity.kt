@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private var pendingAction = PendingAction.NONE
+    private var hostActive by mutableStateOf(false)
     private var listenerActive = false
     private var currentEarbudOffsetMs = 0
     private var hostIpText by mutableStateOf("")
@@ -104,6 +105,7 @@ class MainActivity : ComponentActivity() {
                 putExtra(HostAudioService.EXTRA_MEDIA_PROJECTION_DATA, data)
             }
             startForegroundService(intent)
+            hostActive = true
 
             val roomName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco Room"
             nsdDiscovery.registerHost(
@@ -169,6 +171,8 @@ class MainActivity : ComponentActivity() {
                             roomLink = roomLink,
                             discoveredRooms = discoveredRoomsMap.keys.sorted(),
                             onSelectRoom = { roomName -> onRoomSelected(roomName) },
+                            isHosting = hostActive,
+                            onStopHost = { onStopHostTapped() },
                         )
                     }
 
@@ -272,6 +276,17 @@ class MainActivity : ComponentActivity() {
             pendingAction = PendingAction.HOST
             permissionLauncher.launch(missing.toTypedArray())
         }
+    }
+
+    private fun onStopHostTapped() {
+        val intent = Intent(this, HostAudioService::class.java).apply {
+            action = HostAudioService.ACTION_STOP
+        }
+        runCatching { startService(intent) }
+        nsdDiscovery.unregisterHost()
+        hostActive = false
+        roomLink = null
+        connectionStatus = "Idle"
     }
 
     private fun onJoinTapped() {
