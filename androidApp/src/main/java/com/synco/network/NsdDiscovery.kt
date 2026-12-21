@@ -374,7 +374,7 @@ class NsdDiscovery(context: Context) {
                 null
             } else {
                 resolvingLegacy = true
-                legacyResolveQueue.removeFirstOrNull()
+                legacyResolveQueue.pollFirst()
             }
         } ?: return
 
@@ -427,7 +427,7 @@ class NsdDiscovery(context: Context) {
             if (!discovering.get() || discoveryGeneration != sessionGeneration) {
                 null
             } else {
-                val candidate = legacyResolveQueue.removeFirstOrNull()
+                val candidate = legacyResolveQueue.pollFirst()
                 if (candidate == null) {
                     resolvingLegacy = false
                 }
