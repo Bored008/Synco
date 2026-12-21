@@ -26,10 +26,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.synco.audio.NativeAudioBridge
+import com.synco.network.NsdDiscovery
 import com.synco.protocol.ControlMessage
+import com.synco.protocol.RoomLink
+import com.synco.protocol.WireProtocol
 import com.synco.service.HostAudioService
 import com.synco.service.ListenerAudioService
 import com.synco.ui.SyncoScreen
+import java.net.Inet4Address
+import java.net.NetworkInterface
 
 class MainActivity : ComponentActivity() {
     private enum class PendingAction {
@@ -42,6 +47,11 @@ class MainActivity : ComponentActivity() {
     private var listenerActive = false
     private var currentEarbudOffsetMs = 0
     private var hostIpText by mutableStateOf("")
+    private var connectionStatus by mutableStateOf("Idle")
+    private var roomLink by mutableStateOf<String?>(null)
+    private var discoveredRoomsMap by mutableStateOf<Map<String, NsdDiscovery.DiscoveredRoom>>(emptyMap())
+
+    private lateinit var nsdDiscovery: NsdDiscovery
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -78,6 +88,29 @@ class MainActivity : ComponentActivity() {
                 putExtra(HostAudioService.EXTRA_MEDIA_PROJECTION_DATA, data)
             }
             startForegroundService(intent)
+
+            val roomName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco Room"
+            nsdDiscovery.registerHost(
+                roomName = roomName,
+                port = WireProtocol.CONTROL_PORT,
+                onRegistered = { registeredName ->
+                    runOnUiThread {
+                        connectionStatus = "Hosting $registeredName"
+                    }
+                },
+                onError = { code ->
+                    runOnUiThread {
+                        connectionStatus = "Hosting (mDNS error $code)"
+                    }
+                },
+            )
+            val localIp = findLocalIpv4Address()
+            roomLink = localIp?.let {
+                runCatching {
+                    RoomLink(host = it, port = WireProtocol.CONTROL_PORT, name = roomName).encode()
+                }.getOrNull()
+            }
+            connectionStatus = "Hosting"
         } else {
             Toast.makeText(
                 this,
@@ -89,6 +122,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        nsdDiscovery = NsdDiscovery(applicationContext)
+
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -96,7 +131,7 @@ class MainActivity : ComponentActivity() {
                         OutlinedTextField(
                             value = hostIpText,
                             onValueChange = { hostIpText = it },
-                            label = { Text("Host IP Address (for Join Room)") },
+                            label = { Text("Host IP or synco:// link") },
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -108,11 +143,48 @@ class MainActivity : ComponentActivity() {
                             onStartHost = { onHostTapped() },
                             onStartListener = { onJoinTapped() },
                             onEarbudOffsetChange = { offsetMs -> onEarbudOffsetChanged(offsetMs) },
+                            connectionStatus = connectionStatus,
+                            roomLink = roomLink,
+                            discoveredRooms = discoveredRoomsMap.keys.sorted(),
+                            onSelectRoom = { roomName -> onRoomSelected(roomName) },
                         )
                     }
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        nsdDiscovery.startDiscovery(
+            onRoomFound = { room ->
+                runOnUiThread {
+                    discoveredRoomsMap = discoveredRoomsMap + (room.serviceName to room)
+                }
+            },
+            onRoomLost = { serviceName ->
+                runOnUiThread {
+                    discoveredRoomsMap = discoveredRoomsMap - serviceName
+                }
+            },
+        )
+    }
+
+    override fun onStop() {
+        nsdDiscovery.stopDiscovery()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        nsdDiscovery.stopDiscovery()
+        nsdDiscovery.unregisterHost()
+        super.onDestroy()
+    }
+
+    private fun onRoomSelected(serviceName: String) {
+        val room = discoveredRoomsMap[serviceName] ?: return
+        hostIpText = room.hostIp
+        connectionStatus = "Selected ${room.serviceName}"
     }
 
     private fun onHostTapped() {
@@ -126,9 +198,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun onJoinTapped() {
-        val trimmedIp = hostIpText.trim()
-        if (trimmedIp.isEmpty()) {
-            Toast.makeText(this, "Enter the host IP address first", Toast.LENGTH_SHORT).show()
+        if (resolveTargetHost() == null) {
+            Toast.makeText(this, "Enter a host IP or valid synco:// link", Toast.LENGTH_SHORT).show()
             return
         }
         val missing = missingPermissions(includeRecordAudio = false)
@@ -140,24 +211,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun resolveTargetHost(): String? {
+        val trimmed = hostIpText.trim()
+        if (trimmed.isEmpty()) return null
+        return if (trimmed.startsWith(RoomLink.SCHEME, ignoreCase = true)) {
+            RoomLink.parse(trimmed)?.host
+        } else {
+            trimmed
+        }
+    }
+
     private fun launchMediaProjectionConsent() {
         val manager = getSystemService(MediaProjectionManager::class.java)
         mediaProjectionLauncher.launch(manager.createScreenCaptureIntent())
     }
 
     private fun startListenerService() {
-        val trimmedIp = hostIpText.trim()
-        if (trimmedIp.isEmpty()) {
-            Toast.makeText(this, "Enter the host IP address first", Toast.LENGTH_SHORT).show()
+        val targetHost = resolveTargetHost()
+        if (targetHost == null) {
+            Toast.makeText(this, "Enter a host IP or valid synco:// link", Toast.LENGTH_SHORT).show()
             return
         }
         val intent = Intent(this, ListenerAudioService::class.java).apply {
             action = ListenerAudioService.ACTION_START
-            putExtra(ListenerAudioService.EXTRA_HOST_IP, trimmedIp)
+            putExtra(ListenerAudioService.EXTRA_HOST_IP, targetHost)
             putExtra(ListenerAudioService.EXTRA_OFFSET_MS, currentEarbudOffsetMs)
         }
         startForegroundService(intent)
         listenerActive = true
+        connectionStatus = "Joining $targetHost"
     }
 
     private fun onEarbudOffsetChanged(offsetMs: Int) {
@@ -170,6 +252,17 @@ class MainActivity : ComponentActivity() {
         }
         runCatching { startService(intent) }
     }
+
+    private fun findLocalIpv4Address(): String? = runCatching {
+        NetworkInterface.getNetworkInterfaces()
+            ?.toList()
+            ?.asSequence()
+            ?.filter { it.isUp && !it.isLoopback }
+            ?.flatMap { it.inetAddresses.toList().asSequence() }
+            ?.filterIsInstance<Inet4Address>()
+            ?.firstOrNull { !it.isLoopbackAddress }
+            ?.hostAddress
+    }.getOrNull()
 
     private fun missingPermissions(includeRecordAudio: Boolean): List<String> {
         val missing = mutableListOf<String>()

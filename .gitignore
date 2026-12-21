@@ -5,6 +5,7 @@
 
 # Android / Gradle build outputs
 .gradle/
+.kotlin/
 build/
 **/build/
 captures/
