@@ -10,6 +10,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -93,7 +94,7 @@ class HostAudioService : Service() {
         acquireLocks()
         startServersIfNeeded()
 
-        if (hasProjection && captureSource == null) {
+        if (serversStarted.get() && hasProjection && captureSource == null) {
             startCapture(projectionResultCode, projectionData!!)
         }
         return START_NOT_STICKY
@@ -257,6 +258,15 @@ class HostAudioService : Service() {
     private fun broadcastRoomState() {
         val snapshot = clients.values.toList()
         if (snapshot.isEmpty()) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            val executor = clientExecutor ?: return
+            try {
+                executor.execute { broadcastRoomState() }
+            } catch (_: Throwable) {
+                // Executor shutting down.
+            }
+            return
+        }
         val state = ControlMessage.RoomState(
             playing = captureSource?.isRunning == true,
             globalGain = 1.0,
