@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -230,7 +231,12 @@ class MainActivity : ComponentActivity() {
 
     private fun launchMediaProjectionConsent() {
         val manager = getSystemService(MediaProjectionManager::class.java)
-        mediaProjectionLauncher.launch(manager.createScreenCaptureIntent())
+        val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        } else {
+            manager.createScreenCaptureIntent()
+        }
+        mediaProjectionLauncher.launch(captureIntent)
     }
 
     private fun startListenerService() {

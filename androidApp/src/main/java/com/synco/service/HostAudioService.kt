@@ -90,7 +90,11 @@ class HostAudioService : Service() {
         val projectionData = intent?.extractProjectionData()
         val hasProjection = projectionResultCode == Activity.RESULT_OK && projectionData != null
 
-        startForegroundNotification(hasProjection)
+        if (!startForegroundNotification(hasProjection)) {
+            stop()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         acquireLocks()
         startServersIfNeeded()
 
@@ -112,7 +116,7 @@ class HostAudioService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startForegroundNotification(hasProjection: Boolean) {
+    private fun startForegroundNotification(hasProjection: Boolean): Boolean {
         val text = if (hasProjection) "Hosting Synco room (capturing audio)" else "Hosting Synco room"
         val notification = buildNotification(text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -122,9 +126,27 @@ class HostAudioService : Service() {
             } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
-            startForeground(NOTIFICATION_ID, notification, fgsType)
+            return try {
+                startForeground(NOTIFICATION_ID, notification, fgsType)
+                true
+            } catch (e: SecurityException) {
+                Log.e(TAG, "Failed to start foreground service with mediaProjection type", e)
+                if (hasProjection) {
+                    // Satisfy startForegroundService() contract before stopSelf() to avoid
+                    // ForegroundServiceDidNotStartInTimeException.
+                    runCatching {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            buildNotification("Screen capture permission denied by system"),
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                        )
+                    }
+                }
+                false
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification)
+            return true
         }
     }
 
