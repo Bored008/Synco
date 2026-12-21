@@ -175,11 +175,9 @@ class ListenerAudioService : Service() {
         audioTransport = transport
         running.set(true)
 
-        val control = TcpControlClient(hostIp, WireProtocol.CONTROL_PORT)
-        controlClient = control
         val syncClient = UdpSyncClient(hostIp, WireProtocol.SYNC_PORT)
 
-        controlThread = Thread({ runControlLoop(control, transport.localPort) }, "Synco-ListenerControl").apply {
+        controlThread = Thread({ runControlLoop(hostIp, transport.localPort) }, "Synco-ListenerControl").apply {
             start()
         }
         syncThread = Thread({ runSyncLoop(syncClient) }, "Synco-ListenerSync").apply {
@@ -242,40 +240,57 @@ class ListenerAudioService : Service() {
         }
     }
 
-    private fun runControlLoop(client: TcpControlClient, localAudioPort: Int) {
-        try {
-            client.connect()
-            val joinMsg = ControlMessage.Join(
-                clientId = clientId,
-                deviceName = deviceName(),
-                udpAudioPort = localAudioPort,
-                earbudOffsetMs = earbudOffsetMs
-            )
-            client.writeFrame(joinMsg.encodeJson())
+    private fun runControlLoop(hostIp: String, localAudioPort: Int) {
+        var backoffMs = RECONNECT_INITIAL_MS
+        while (running.get()) {
+            val client = TcpControlClient(hostIp, WireProtocol.CONTROL_PORT)
+            controlClient = client
+            try {
+                client.connect()
+                backoffMs = RECONNECT_INITIAL_MS
+                val joinMsg = ControlMessage.Join(
+                    clientId = clientId,
+                    deviceName = deviceName(),
+                    udpAudioPort = localAudioPort,
+                    earbudOffsetMs = earbudOffsetMs
+                )
+                client.writeFrame(joinMsg.encodeJson())
 
-            while (running.get()) {
-                val raw = client.readFrame() ?: break
-                when (val msg = ControlMessage.decodeJson(raw)) {
-                    is ControlMessage.Welcome -> {
-                        if (msg.targetPlayDelayMs > 0) {
-                            targetPlayDelayMs = msg.targetPlayDelayMs
+                while (running.get()) {
+                    val raw = client.readFrame() ?: break
+                    when (val msg = ControlMessage.decodeJson(raw)) {
+                        is ControlMessage.Welcome -> {
+                            if (msg.targetPlayDelayMs > 0) {
+                                targetPlayDelayMs = msg.targetPlayDelayMs
+                            }
                         }
-                    }
-                    is ControlMessage.RoomState -> {
-                        val gain = msg.globalGain.toFloat().coerceAtLeast(0.0f)
-                        if (!mutedByNoisy.get() && NativeAudioBridge.isAvailable()) {
-                            NativeAudioBridge.nativeSetGain(gain)
+                        is ControlMessage.RoomState -> {
+                            val gain = msg.globalGain.toFloat().coerceAtLeast(0.0f)
+                            if (!mutedByNoisy.get() && NativeAudioBridge.isAvailable()) {
+                                NativeAudioBridge.nativeSetGain(gain)
+                            }
                         }
+                        else -> Unit
                     }
-                    else -> Unit
                 }
+            } catch (e: IOException) {
+                if (running.get()) {
+                    Log.w(TAG, "Control connection lost (${e.message}); retrying in ${backoffMs}ms")
+                }
+            } finally {
+                if (controlClient === client) {
+                    controlClient = null
+                }
+                runCatching { client.close() }
             }
-        } catch (e: IOException) {
-            if (running.get()) {
-                Log.w(TAG, "Control loop ended: ${e.message}")
+
+            if (!running.get()) break
+            try {
+                Thread.sleep(backoffMs)
+            } catch (_: InterruptedException) {
+                break
             }
-        } finally {
-            runCatching { client.close() }
+            backoffMs = (backoffMs * 2).coerceAtMost(RECONNECT_MAX_MS)
         }
     }
 
@@ -458,6 +473,8 @@ class ListenerAudioService : Service() {
         private const val NOTIFICATION_ID = 1002
         private const val SYNC_RETRY_MS = 250L
         private const val SYNC_INTERVAL_MS = 10_000L
+        private const val RECONNECT_INITIAL_MS = 500L
+        private const val RECONNECT_MAX_MS = 8_000L
         private const val THREAD_JOIN_TIMEOUT_MS = 500L
         private const val MAX_PLC_FRAMES = 4
         private const val MIN_DRIFT_RATIO = 0.995
