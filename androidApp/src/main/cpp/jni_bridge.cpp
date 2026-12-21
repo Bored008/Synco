@@ -1,13 +1,16 @@
 #include <jni.h>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include "oboe_player.h"
 #include "opus_codec.h"
 
 namespace {
 std::unique_ptr<synco::OboePlayer> gPlayer;
+std::mutex gOpusMutex;
 std::unique_ptr<synco::OpusCodec> gOpus;
 
-synco::OpusCodec& ensureOpus() {
+synco::OpusCodec& ensureOpusLocked() {
     if (!gOpus) {
         gOpus = std::make_unique<synco::OpusCodec>();
     }
@@ -90,7 +93,8 @@ Java_com_synco_audio_NativeAudioBridge_nativeInitEncoder(
     jint channels,
     jint bitrate
 ) {
-    return ensureOpus().initEncoder(sampleRate, channels, bitrate) ? JNI_TRUE : JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gOpusMutex);
+    return ensureOpusLocked().initEncoder(sampleRate, channels, bitrate) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jint JNICALL
@@ -101,9 +105,14 @@ Java_com_synco_audio_NativeAudioBridge_nativeEncode(
     jint frameSize,
     jbyteArray outData
 ) {
-    if (!gOpus || !pcm || !outData || frameSize <= 0) return -1;
+    if (!pcm || !outData || frameSize <= 0) return -1;
+    std::lock_guard<std::mutex> lock(gOpusMutex);
+    if (!gOpus) return -1;
     const jint channels = gOpus->encoderChannels();
-    if (channels <= 0 || env->GetArrayLength(pcm) < frameSize * channels) return -1;
+    if (channels <= 0 ||
+        static_cast<int64_t>(env->GetArrayLength(pcm)) < static_cast<int64_t>(frameSize) * channels) {
+        return -1;
+    }
 
     const jint maxBytes = env->GetArrayLength(outData);
     if (maxBytes <= 0) return -1;
@@ -135,7 +144,8 @@ Java_com_synco_audio_NativeAudioBridge_nativeInitDecoder(
     jint sampleRate,
     jint channels
 ) {
-    return ensureOpus().initDecoder(sampleRate, channels) ? JNI_TRUE : JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gOpusMutex);
+    return ensureOpusLocked().initDecoder(sampleRate, channels) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jint JNICALL
@@ -148,10 +158,15 @@ Java_com_synco_audio_NativeAudioBridge_nativeDecode(
     jint frameSize,
     jboolean decodeFec
 ) {
-    if (!gOpus || !data || !outPcm || length <= 0 || frameSize <= 0) return -1;
+    if (!data || !outPcm || length <= 0 || frameSize <= 0) return -1;
     if (length > env->GetArrayLength(data)) return -1;
+    std::lock_guard<std::mutex> lock(gOpusMutex);
+    if (!gOpus) return -1;
     const jint channels = gOpus->decoderChannels();
-    if (channels <= 0 || env->GetArrayLength(outPcm) < frameSize * channels) return -1;
+    if (channels <= 0 ||
+        static_cast<int64_t>(env->GetArrayLength(outPcm)) < static_cast<int64_t>(frameSize) * channels) {
+        return -1;
+    }
 
     jbyte* inPtr = env->GetByteArrayElements(data, nullptr);
     if (!inPtr) return -1;
@@ -181,9 +196,14 @@ Java_com_synco_audio_NativeAudioBridge_nativeDecodePlc(
     jfloatArray outPcm,
     jint frameSize
 ) {
-    if (!gOpus || !outPcm || frameSize <= 0) return -1;
+    if (!outPcm || frameSize <= 0) return -1;
+    std::lock_guard<std::mutex> lock(gOpusMutex);
+    if (!gOpus) return -1;
     const jint channels = gOpus->decoderChannels();
-    if (channels <= 0 || env->GetArrayLength(outPcm) < frameSize * channels) return -1;
+    if (channels <= 0 ||
+        static_cast<int64_t>(env->GetArrayLength(outPcm)) < static_cast<int64_t>(frameSize) * channels) {
+        return -1;
+    }
 
     jfloat* pcmPtr = env->GetFloatArrayElements(outPcm, nullptr);
     if (!pcmPtr) return -1;
@@ -196,6 +216,7 @@ Java_com_synco_audio_NativeAudioBridge_nativeDecodePlc(
 
 JNIEXPORT void JNICALL
 Java_com_synco_audio_NativeAudioBridge_nativeRelease(JNIEnv* /*env*/, jobject /*thiz*/) {
+    std::lock_guard<std::mutex> lock(gOpusMutex);
     if (gOpus) {
         gOpus->release();
         gOpus.reset();
