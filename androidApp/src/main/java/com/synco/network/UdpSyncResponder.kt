@@ -21,15 +21,16 @@ class UdpSyncResponder(
 
     fun start() {
         check(running.compareAndSet(false, true)) { "UdpSyncResponder is already running" }
-        val sock = DatagramSocket(null).apply {
-            reuseAddress = true
-            bind(InetSocketAddress(port))
-        }
-        socket = sock
-        val buffer = ByteArray(WireProtocol.SYNC_PACKET_BYTES)
-        val packet = DatagramPacket(buffer, buffer.size)
-
+        var sock: DatagramSocket? = null
         try {
+            sock = DatagramSocket(null).apply {
+                reuseAddress = true
+                bind(InetSocketAddress(port))
+            }
+            socket = sock
+            val buffer = ByteArray(WireProtocol.SYNC_PACKET_BYTES)
+            val packet = DatagramPacket(buffer, buffer.size)
+
             while (running.get()) {
                 packet.length = buffer.size
                 try {
@@ -49,6 +50,7 @@ class UdpSyncResponder(
                 sock.send(reply)
             }
         } finally {
+            sock?.close()
             close()
         }
     }

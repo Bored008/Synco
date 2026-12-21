@@ -19,9 +19,14 @@ class UdpAudioTransport(
     private val sendLock = Any()
     private val sendBuffer = ByteArray(WireProtocol.MAX_UDP_PAYLOAD_BYTES)
     private val recvBuffer = ByteArray(WireProtocol.MAX_UDP_PAYLOAD_BYTES)
-    private val socket = DatagramSocket(null).apply {
-        reuseAddress = true
-        bind(InetSocketAddress(port))
+    private val socket = DatagramSocket(null).also { s ->
+        try {
+            s.reuseAddress = true
+            s.bind(InetSocketAddress(port))
+        } catch (e: Throwable) {
+            s.close()
+            throw e
+        }
     }
 
     val localPort: Int

@@ -29,14 +29,23 @@ class TcpControlClient(
 
     fun connect(connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS) {
         close()
-        val s = Socket().apply {
-            setPerformancePreferences(0, 2, 0)
-            tcpNoDelay = true
-            connect(InetSocketAddress(host, port), connectTimeoutMs)
+        val s = Socket()
+        try {
+            s.setPerformancePreferences(0, 2, 0)
+            s.tcpNoDelay = true
+            s.connect(InetSocketAddress(host, port), connectTimeoutMs)
+            val inStream = DataInputStream(BufferedInputStream(s.getInputStream()))
+            val outStream = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
+            input = inStream
+            output = outStream
+            socket = s
+        } catch (e: Throwable) {
+            try {
+                s.close()
+            } catch (_: IOException) {
+            }
+            throw e
         }
-        socket = s
-        input = DataInputStream(BufferedInputStream(s.getInputStream()))
-        output = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
     }
 
     fun readFrame(): String? {

@@ -56,13 +56,14 @@ class TcpControlServer(
 
     fun start(onClient: (ClientConnection) -> Unit) {
         check(running.compareAndSet(false, true)) { "TcpControlServer is already running" }
-        val server = ServerSocket().apply {
-            reuseAddress = true
-            setPerformancePreferences(0, 2, 0)
-            bind(InetSocketAddress(port))
-        }
-        serverSocket = server
+        var server: ServerSocket? = null
         try {
+            server = ServerSocket().apply {
+                reuseAddress = true
+                setPerformancePreferences(0, 2, 0)
+                bind(InetSocketAddress(port))
+            }
+            serverSocket = server
             while (running.get()) {
                 val socket = try {
                     server.accept()
@@ -75,6 +76,10 @@ class TcpControlServer(
                 onClient(ClientConnection(socket, maxFrameBytes))
             }
         } finally {
+            try {
+                server?.close()
+            } catch (_: IOException) {
+            }
             close()
         }
     }
