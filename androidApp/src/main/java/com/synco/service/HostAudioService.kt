@@ -21,7 +21,11 @@ import com.synco.network.TcpControlServer
 import com.synco.network.UdpAudioTransport
 import com.synco.network.UdpSyncResponder
 import com.synco.protocol.ControlMessage
+import com.synco.protocol.SessionState
 import com.synco.protocol.WireProtocol
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.util.UUID
@@ -101,6 +105,7 @@ class HostAudioService : Service() {
         if (serversStarted.get() && hasProjection && captureSource == null) {
             startCapture(projectionResultCode, projectionData!!)
         }
+        publishHostingState()
         return START_NOT_STICKY
     }
 
@@ -131,6 +136,7 @@ class HostAudioService : Service() {
                 true
             } catch (e: SecurityException) {
                 Log.e(TAG, "Failed to start foreground service with mediaProjection type", e)
+                _state.value = SessionState.Error("Screen capture denied by system")
                 if (hasProjection) {
                     // Satisfy startForegroundService() contract before stopSelf() to avoid
                     // ForegroundServiceDidNotStartInTimeException.
@@ -278,6 +284,7 @@ class HostAudioService : Service() {
     }
 
     private fun broadcastRoomState() {
+        publishHostingState()
         val snapshot = clients.values.toList()
         if (snapshot.isEmpty()) return
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -483,6 +490,18 @@ class HostAudioService : Service() {
         joinQuietly(tThread)
         joinQuietly(sThread)
         releaseLocks()
+        if (_state.value !is SessionState.Error) {
+            _state.value = SessionState.Idle
+        }
+    }
+
+    private fun publishHostingState() {
+        if (!serversStarted.get()) return
+        _state.value = SessionState.Hosting(
+            roomName = hostName,
+            clientCount = clients.size,
+            capturing = captureSource?.isRunning == true,
+        )
     }
 
     private fun joinQuietly(thread: Thread?) {
@@ -551,5 +570,8 @@ class HostAudioService : Service() {
         const val ACTION_STOP = "com.synco.service.host.ACTION_STOP"
         const val EXTRA_MEDIA_PROJECTION_RESULT_CODE = "com.synco.extra.MEDIA_PROJECTION_RESULT_CODE"
         const val EXTRA_MEDIA_PROJECTION_DATA = "com.synco.extra.MEDIA_PROJECTION_DATA"
+
+        private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
+        val state: StateFlow<SessionState> = _state.asStateFlow()
     }
 }

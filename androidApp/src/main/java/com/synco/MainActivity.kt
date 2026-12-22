@@ -37,12 +37,14 @@ import com.synco.audio.NativeAudioBridge
 import com.synco.network.NsdDiscovery
 import com.synco.protocol.ControlMessage
 import com.synco.protocol.RoomLink
+import com.synco.protocol.SessionState
 import com.synco.protocol.WireProtocol
 import com.synco.service.HostAudioService
 import com.synco.service.ListenerAudioService
 import com.synco.ui.SyncoScreen
 import com.synco.update.AppUpdater
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.Inet4Address
@@ -56,11 +58,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private var pendingAction = PendingAction.NONE
-    private var hostActive by mutableStateOf(false)
-    private var listenerActive = false
     private var currentEarbudOffsetMs = 0
     private var hostIpText by mutableStateOf("")
-    private var connectionStatus by mutableStateOf("Idle")
+    private var sessionState by mutableStateOf<SessionState>(SessionState.Idle)
     private var roomLink by mutableStateOf<String?>(null)
     private var discoveredRoomsMap by mutableStateOf<Map<String, NsdDiscovery.DiscoveredRoom>>(emptyMap())
     private var availableUpdate by mutableStateOf<AppUpdater.UpdateInfo?>(null)
@@ -105,30 +105,15 @@ class MainActivity : ComponentActivity() {
                 putExtra(HostAudioService.EXTRA_MEDIA_PROJECTION_DATA, data)
             }
             startForegroundService(intent)
-            hostActive = true
 
             val roomName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco Room"
             nsdDiscovery.registerHost(
                 roomName = roomName,
                 port = WireProtocol.CONTROL_PORT,
-                onRegistered = { registeredName ->
-                    runOnUiThread {
-                        connectionStatus = "Hosting $registeredName"
-                    }
-                },
-                onError = { code ->
-                    runOnUiThread {
-                        connectionStatus = "Hosting (mDNS error $code)"
-                    }
-                },
+                onRegistered = { _ -> },
+                onError = { _ -> },
             )
-            val localIp = findLocalIpv4Address()
-            roomLink = localIp?.let {
-                runCatching {
-                    RoomLink(host = it, port = WireProtocol.CONTROL_PORT, name = roomName).encode()
-                }.getOrNull()
-            }
-            connectionStatus = "Hosting"
+            roomLink = buildRoomLink(roomName)
         } else {
             Toast.makeText(
                 this,
@@ -143,15 +128,19 @@ class MainActivity : ComponentActivity() {
         nsdDiscovery = NsdDiscovery(applicationContext)
         checkForAppUpdate()
         lifecycleScope.launch {
-            ListenerAudioService.status.collect { listenerStatus ->
-                if (listenerStatus != null) {
-                    listenerActive = true
-                    if (!hostActive) {
-                        connectionStatus = listenerStatus
-                    }
-                } else if (listenerActive && !hostActive) {
-                    listenerActive = false
-                    connectionStatus = "Idle"
+            combine(HostAudioService.state, ListenerAudioService.state) { host, listener ->
+                when {
+                    host !is SessionState.Idle -> host
+                    listener !is SessionState.Idle -> listener
+                    else -> SessionState.Idle
+                }
+            }.collect { combined ->
+                sessionState = combined
+                if (combined.isHosting && roomLink == null) {
+                    val roomName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco Room"
+                    roomLink = buildRoomLink(roomName)
+                } else if (!combined.isHosting && roomLink != null) {
+                    roomLink = null
                 }
             }
         }
@@ -180,12 +169,12 @@ class MainActivity : ComponentActivity() {
                             onStartHost = { onHostTapped() },
                             onStartListener = { onJoinTapped() },
                             onEarbudOffsetChange = { offsetMs -> onEarbudOffsetChanged(offsetMs) },
-                            connectionStatus = connectionStatus,
+                            sessionState = sessionState,
                             roomLink = roomLink,
                             discoveredRooms = discoveredRoomsMap.keys.sorted(),
                             onSelectRoom = { roomName -> onRoomSelected(roomName) },
-                            isHosting = hostActive,
                             onStopHost = { onStopHostTapped() },
+                            onStopListener = { onStopListenerTapped() },
                         )
                     }
 
@@ -278,7 +267,6 @@ class MainActivity : ComponentActivity() {
     private fun onRoomSelected(serviceName: String) {
         val room = discoveredRoomsMap[serviceName] ?: return
         hostIpText = room.hostIp
-        connectionStatus = "Selected ${room.serviceName}"
     }
 
     private fun onHostTapped() {
@@ -297,9 +285,14 @@ class MainActivity : ComponentActivity() {
         }
         runCatching { startService(intent) }
         nsdDiscovery.unregisterHost()
-        hostActive = false
         roomLink = null
-        connectionStatus = "Idle"
+    }
+
+    private fun onStopListenerTapped() {
+        val intent = Intent(this, ListenerAudioService::class.java).apply {
+            action = ListenerAudioService.ACTION_STOP
+        }
+        runCatching { startService(intent) }
     }
 
     private fun onJoinTapped() {
@@ -348,20 +341,25 @@ class MainActivity : ComponentActivity() {
             putExtra(ListenerAudioService.EXTRA_OFFSET_MS, currentEarbudOffsetMs)
         }
         startForegroundService(intent)
-        listenerActive = true
-        connectionStatus = "Joining $targetHost"
     }
 
     private fun onEarbudOffsetChanged(offsetMs: Int) {
         val clamped = ControlMessage.clampEarbudOffsetMs(offsetMs)
         currentEarbudOffsetMs = clamped
-        if (!listenerActive) return
+        if (!sessionState.isListenerActive) return
         val intent = Intent(this, ListenerAudioService::class.java).apply {
             action = ListenerAudioService.ACTION_SET_EARBUD_OFFSET
             putExtra(ListenerAudioService.EXTRA_OFFSET_MS, clamped)
         }
         runCatching { startService(intent) }
     }
+
+    private fun buildRoomLink(roomName: String): String? =
+        findLocalIpv4Address()?.let {
+            runCatching {
+                RoomLink(host = it, port = WireProtocol.CONTROL_PORT, name = roomName).encode()
+            }.getOrNull()
+        }
 
     private fun findLocalIpv4Address(): String? = runCatching {
         NetworkInterface.getNetworkInterfaces()

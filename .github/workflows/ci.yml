@@ -52,6 +52,9 @@ jobs:
             echo "SYNCO_DEBUG_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
             echo "Restored persistent debug keystore:"
             keytool -list -v -keystore "$KS_PATH" -storepass android -alias androiddebugkey | grep -E "Owner:|SHA256:"
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "::error::ANDROID_DEBUG_KEYSTORE_BASE64 secret is required on main to prevent APK signature conflicts."
+            exit 1
           else
             echo "::warning::ANDROID_DEBUG_KEYSTORE_BASE64 not set; using ephemeral debug keystore."
           fi

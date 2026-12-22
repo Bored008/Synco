@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.synco.protocol.SessionState
 import kotlin.math.roundToInt
 
 private const val MIN_OFFSET_MS = -500f
@@ -55,12 +56,12 @@ fun SyncoScreen(
     onStartHost: () -> Unit,
     onStartListener: () -> Unit,
     onEarbudOffsetChange: (Int) -> Unit = {},
-    connectionStatus: String = "Idle",
+    sessionState: SessionState = SessionState.Idle,
     roomLink: String? = null,
     discoveredRooms: List<String> = emptyList(),
     onSelectRoom: (String) -> Unit = {},
-    isHosting: Boolean = false,
-    onStopHost: () -> Unit = {}
+    onStopHost: () -> Unit = {},
+    onStopListener: () -> Unit = {}
 ) {
     var earbudOffsetMs by remember { mutableFloatStateOf(0f) }
     val scrollState = rememberScrollState()
@@ -74,10 +75,8 @@ fun SyncoScreen(
     val roundedOffset = earbudOffsetMs.roundToInt()
     val offsetLabel = if (roundedOffset > 0) "+$roundedOffset ms" else "$roundedOffset ms"
 
-    val isActiveConnection = remember(connectionStatus) {
-        val lower = connectionStatus.lowercase()
-        lower.contains("host") || lower.contains("connect") || lower.contains("listen") || lower.contains("active") || lower.contains("live")
-    }
+    val isHosting = sessionState.isHosting
+    val isListenerActive = sessionState.isListenerActive
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -113,8 +112,8 @@ fun SyncoScreen(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 StatusPill(
-                    label = connectionStatus,
-                    active = isActiveConnection
+                    label = sessionState.label,
+                    active = sessionState.isActive
                 )
             }
 
@@ -179,17 +178,36 @@ fun SyncoScreen(
                                 )
                             }
                         }
-                        OutlinedButton(
-                            onClick = onStartListener,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text(
-                                text = "Join Room",
-                                style = MaterialTheme.typography.labelLarge
-                            )
+                        if (isListenerActive) {
+                            Button(
+                                onClick = onStopListener,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                )
+                            ) {
+                                Text(
+                                    text = "Leave Room",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onStartListener,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(
+                                    text = "Join Room",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
                         }
                     }
 

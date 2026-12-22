@@ -21,6 +21,7 @@ import com.synco.network.UdpAudioTransport
 import com.synco.network.UdpSyncClient
 import com.synco.protocol.ControlMessage
 import com.synco.protocol.KalmanClockSync
+import com.synco.protocol.SessionState
 import com.synco.protocol.WireProtocol
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -177,7 +178,7 @@ class ListenerAudioService : Service() {
         }
         audioTransport = transport
         running.set(true)
-        _status.value = "Connecting to $hostIp"
+        _state.value = SessionState.Connecting(hostIp)
 
         val syncClient = UdpSyncClient(hostIp, WireProtocol.SYNC_PORT)
 
@@ -235,7 +236,7 @@ class ListenerAudioService : Service() {
         }
 
         stopNativeEngine()
-        _status.value = null
+        _state.value = SessionState.Idle
     }
 
     private fun stopNativeEngine() {
@@ -268,10 +269,10 @@ class ListenerAudioService : Service() {
                             if (msg.targetPlayDelayMs > 0) {
                                 targetPlayDelayMs = msg.targetPlayDelayMs
                             }
-                            _status.value = if (synchronized(kalman) { kalman.isConverged }) {
-                                "Listening (synced)"
+                            _state.value = if (synchronized(kalman) { kalman.isConverged }) {
+                                SessionState.Listening(msg.hostName)
                             } else {
-                                "Syncing with ${msg.hostName}"
+                                SessionState.Syncing(msg.hostName)
                             }
                         }
                         is ControlMessage.RoomState -> {
@@ -286,7 +287,7 @@ class ListenerAudioService : Service() {
             } catch (e: IOException) {
                 if (running.get()) {
                     Log.w(TAG, "Control connection lost (${e.message}); retrying in ${backoffMs}ms")
-                    _status.value = "Reconnecting to $hostIp"
+                    _state.value = SessionState.Reconnecting(hostIp)
                 }
             } finally {
                 if (controlClient === client) {
@@ -316,8 +317,9 @@ class ListenerAudioService : Service() {
             }
 
             val converged = synchronized(kalman) { kalman.isConverged }
-            if (converged && _status.value?.startsWith("Listening") != true) {
-                _status.value = "Listening (synced)"
+            if (converged && _state.value !is SessionState.Listening) {
+                val hostName = (_state.value as? SessionState.Syncing)?.hostName
+                _state.value = SessionState.Listening(hostName)
             }
             val sleepMs = if (converged) SYNC_INTERVAL_MS else SYNC_RETRY_MS
             try {
@@ -483,8 +485,8 @@ class ListenerAudioService : Service() {
         const val EXTRA_HOST_IP = "com.synco.extra.HOST_IP"
         const val EXTRA_OFFSET_MS = "com.synco.extra.OFFSET_MS"
 
-        private val _status = MutableStateFlow<String?>(null)
-        val status: StateFlow<String?> = _status.asStateFlow()
+        private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
+        val state: StateFlow<SessionState> = _state.asStateFlow()
 
         private const val TAG = "ListenerAudioService"
         private const val NOTIFICATION_ID = 1002
