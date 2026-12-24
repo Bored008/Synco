@@ -45,6 +45,7 @@ import com.synco.network.NsdDiscovery
 import com.synco.network.QrCodeGenerator
 import com.synco.protocol.ControlMessage
 import com.synco.protocol.RoomLink
+import com.synco.protocol.RoomMember
 import com.synco.protocol.SessionState
 import com.synco.protocol.WireProtocol
 import com.synco.service.HostAudioService
@@ -67,6 +68,8 @@ class MainActivity : ComponentActivity() {
         const val KEY_LAST_SSID = "last_room_ssid"
         const val KEY_LAST_PASSPHRASE = "last_room_passphrase"
         const val KEY_LAST_SECURITY = "last_room_security"
+        const val KEY_PROFILE_NAME = "profile_name"
+        const val KEY_PROFILE_AVATAR_ID = "profile_avatar_id"
     }
 
     private enum class PendingAction {
@@ -85,6 +88,9 @@ class MainActivity : ComponentActivity() {
     private var useEphemeralHotspot by mutableStateOf(false)
     private var ephemeralHotspotState by mutableStateOf<EphemeralHotspotState>(EphemeralHotspotState.Inactive)
     private var lastRoom by mutableStateOf<RoomLink?>(null)
+    private var profileName by mutableStateOf("Synco User")
+    private var profileAvatarId by mutableIntStateOf(0)
+    private var roomMembers by mutableStateOf<List<RoomMember>>(emptyList())
     private var discoveredRoomsMap by mutableStateOf<Map<String, NsdDiscovery.DiscoveredRoom>>(emptyMap())
     private var availableUpdate by mutableStateOf<AppUpdater.UpdateInfo?>(null)
     private var updateDownloading by mutableStateOf(false)
@@ -157,6 +163,8 @@ class MainActivity : ComponentActivity() {
                 putExtra(HostAudioService.EXTRA_MEDIA_PROJECTION_RESULT_CODE, result.resultCode)
                 putExtra(HostAudioService.EXTRA_MEDIA_PROJECTION_DATA, data)
                 putExtra(HostAudioService.EXTRA_ENABLE_EPHEMERAL_HOTSPOT, useEphemeralHotspot)
+                putExtra(HostAudioService.EXTRA_HOST_NAME, profileName)
+                putExtra(HostAudioService.EXTRA_HOST_AVATAR_ID, profileAvatarId)
             }
             startForegroundService(intent)
 
@@ -181,22 +189,31 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         nsdDiscovery = NsdDiscovery(applicationContext)
         lastRoom = loadLastRoom()
+        loadProfile()
         checkForAppUpdate()
         lifecycleScope.launch {
             combine(
                 HostAudioService.state,
                 ListenerAudioService.state,
                 HostAudioService.ephemeralHotspotState,
-            ) { host, listener, hotspot ->
+                HostAudioService.roomMembers,
+                ListenerAudioService.roomMembers,
+            ) { host, listener, hotspot, hostMembers, listenerMembers ->
                 val combined = when {
                     host !is SessionState.Idle -> host
                     listener !is SessionState.Idle -> listener
                     else -> SessionState.Idle
                 }
-                combined to hotspot
-            }.collect { (combined, hotspot) ->
+                val activeMembers = when {
+                    host.isHosting -> hostMembers
+                    listener.isListenerActive -> listenerMembers
+                    else -> emptyList()
+                }
+                Triple(combined, hotspot, activeMembers)
+            }.collect { (combined, hotspot, activeMembers) ->
                 sessionState = combined
                 ephemeralHotspotState = hotspot
+                roomMembers = activeMembers
                 if (combined.isHosting) {
                     roomLink = buildRoomLink(currentRoomName(), hotspot)
                 } else if (roomLink != null) {
@@ -260,6 +277,10 @@ class MainActivity : ComponentActivity() {
                             lastRoomLabel = savedRoomLabel,
                             onRejoinLastRoom = { onRejoinLastRoomTapped() },
                             onScanQr = { onScanQrTapped() },
+                            profileName = profileName,
+                            profileAvatarId = profileAvatarId,
+                            onSaveProfile = { name, avatarId -> saveProfile(name, avatarId) },
+                            roomMembers = roomMembers,
                         )
                     }
 
@@ -465,6 +486,8 @@ class MainActivity : ComponentActivity() {
             action = ListenerAudioService.ACTION_START
             putExtra(ListenerAudioService.EXTRA_HOST_IP, target.host)
             putExtra(ListenerAudioService.EXTRA_OFFSET_MS, currentEarbudOffsetMs)
+            putExtra(ListenerAudioService.EXTRA_CLIENT_NAME, profileName)
+            putExtra(ListenerAudioService.EXTRA_CLIENT_AVATAR_ID, profileAvatarId)
             if (target.hasEphemeralHotspot) {
                 putExtra(ListenerAudioService.EXTRA_HOTSPOT_SSID, target.ssid)
                 putExtra(ListenerAudioService.EXTRA_HOTSPOT_PASSPHRASE, target.passphrase)
@@ -497,6 +520,27 @@ class MainActivity : ComponentActivity() {
             passphrase = prefs.getString(KEY_LAST_PASSPHRASE, "").orEmpty(),
             security = prefs.getString(KEY_LAST_SECURITY, "").orEmpty(),
         )
+    }
+
+    private fun loadProfile() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val defaultName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco User"
+        profileName = prefs.getString(KEY_PROFILE_NAME, defaultName)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: defaultName
+        profileAvatarId = prefs.getInt(KEY_PROFILE_AVATAR_ID, 0)
+    }
+
+    private fun saveProfile(name: String, avatarId: Int) {
+        val cleaned = name.trim().ifBlank { Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco User" }
+        profileName = cleaned
+        profileAvatarId = avatarId
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PROFILE_NAME, cleaned)
+            .putInt(KEY_PROFILE_AVATAR_ID, avatarId)
+            .apply()
     }
 
     private fun currentRoomName(): String =

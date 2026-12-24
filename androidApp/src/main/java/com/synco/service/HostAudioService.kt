@@ -23,6 +23,7 @@ import com.synco.network.TcpControlServer
 import com.synco.network.UdpAudioTransport
 import com.synco.network.UdpSyncResponder
 import com.synco.protocol.ControlMessage
+import com.synco.protocol.RoomMember
 import com.synco.protocol.SessionState
 import com.synco.protocol.WireProtocol
 import kotlinx.coroutines.CoroutineScope
@@ -58,7 +59,10 @@ class HostAudioService : Service() {
     private val encodeBuffer = ByteArray(WireProtocol.MAX_UDP_PAYLOAD_BYTES - WireProtocol.AUDIO_HEADER_BYTES)
     private val emptyPayload = ByteArray(0)
     private val roomId = UUID.randomUUID().toString().take(8)
-    private val hostName: String = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco Host"
+    @Volatile
+    private var hostDisplayName: String = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco Host"
+    @Volatile
+    private var hostAvatarId: Int = 0
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -105,6 +109,12 @@ class HostAudioService : Service() {
         val projectionData = intent?.extractProjectionData()
         val hasProjection = projectionResultCode == Activity.RESULT_OK && projectionData != null
         val enableHotspot = intent?.getBooleanExtra(EXTRA_ENABLE_EPHEMERAL_HOTSPOT, false) == true
+        intent?.getStringExtra(EXTRA_HOST_NAME)?.trim()?.takeIf { it.isNotBlank() }?.let {
+            hostDisplayName = it
+        }
+        if (intent?.hasExtra(EXTRA_HOST_AVATAR_ID) == true) {
+            hostAvatarId = intent.getIntExtra(EXTRA_HOST_AVATAR_ID, 0)
+        }
 
         if (!startForegroundNotification(hasProjection)) {
             stop()
@@ -242,6 +252,7 @@ class HostAudioService : Service() {
                             deviceName = msg.deviceName,
                             udpAudioPort = msg.udpAudioPort,
                             earbudOffsetMs = clampedOffset,
+                            avatarId = msg.avatarId,
                         )
                         val connected = ConnectedClient(
                             info = info,
@@ -253,7 +264,8 @@ class HostAudioService : Service() {
 
                         val welcome = ControlMessage.Welcome(
                             roomId = roomId,
-                            hostName = hostName,
+                            hostName = hostDisplayName,
+                            hostAvatarId = hostAvatarId,
                             sampleRate = WireProtocol.SAMPLE_RATE,
                             channels = WireProtocol.CHANNELS,
                             frameMs = WireProtocol.FRAME_MS,
@@ -316,6 +328,8 @@ class HostAudioService : Service() {
             playing = captureSource?.isRunning == true,
             globalGain = 1.0,
             clients = snapshot.map { it.info },
+            hostName = hostDisplayName,
+            hostAvatarId = hostAvatarId,
         )
         val json = state.encodeJson()
         for (client in snapshot) {
@@ -543,6 +557,7 @@ class HostAudioService : Service() {
         joinQuietly(tThread)
         joinQuietly(sThread)
         releaseLocks()
+        _roomMembers.value = emptyList()
         if (_state.value !is SessionState.Error) {
             _state.value = SessionState.Idle
         }
@@ -550,11 +565,33 @@ class HostAudioService : Service() {
 
     private fun publishHostingState() {
         if (!serversStarted.get()) return
+        val clientSnapshot = clients.values.toList()
         _state.value = SessionState.Hosting(
-            roomName = hostName,
-            clientCount = clients.size,
+            roomName = hostDisplayName,
+            clientCount = clientSnapshot.size,
             capturing = captureSource?.isRunning == true,
         )
+        val members = ArrayList<RoomMember>(clientSnapshot.size + 1)
+        members.add(
+            RoomMember(
+                id = "host-$roomId",
+                name = hostDisplayName,
+                avatarId = hostAvatarId,
+                isHost = true,
+            )
+        )
+        for (client in clientSnapshot) {
+            members.add(
+                RoomMember(
+                    id = client.info.clientId,
+                    name = client.info.deviceName,
+                    avatarId = client.info.avatarId,
+                    isHost = false,
+                    earbudOffsetMs = client.info.earbudOffsetMs,
+                )
+            )
+        }
+        _roomMembers.value = members
     }
 
     private fun joinQuietly(thread: Thread?) {
@@ -624,9 +661,14 @@ class HostAudioService : Service() {
         const val EXTRA_MEDIA_PROJECTION_RESULT_CODE = "com.synco.extra.MEDIA_PROJECTION_RESULT_CODE"
         const val EXTRA_MEDIA_PROJECTION_DATA = "com.synco.extra.MEDIA_PROJECTION_DATA"
         const val EXTRA_ENABLE_EPHEMERAL_HOTSPOT = "com.synco.extra.ENABLE_EPHEMERAL_HOTSPOT"
+        const val EXTRA_HOST_NAME = "com.synco.extra.HOST_NAME"
+        const val EXTRA_HOST_AVATAR_ID = "com.synco.extra.HOST_AVATAR_ID"
 
         private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
         val state: StateFlow<SessionState> = _state.asStateFlow()
+
+        private val _roomMembers = MutableStateFlow<List<RoomMember>>(emptyList())
+        val roomMembers: StateFlow<List<RoomMember>> = _roomMembers.asStateFlow()
 
         private val _ephemeralHotspotState = MutableStateFlow<EphemeralHotspotState>(EphemeralHotspotState.Inactive)
         val ephemeralHotspotState: StateFlow<EphemeralHotspotState> = _ephemeralHotspotState.asStateFlow()

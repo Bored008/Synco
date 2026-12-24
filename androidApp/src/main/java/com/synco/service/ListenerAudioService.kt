@@ -26,6 +26,7 @@ import com.synco.network.UdpAudioTransport
 import com.synco.network.UdpSyncClient
 import com.synco.protocol.ControlMessage
 import com.synco.protocol.KalmanClockSync
+import com.synco.protocol.RoomMember
 import com.synco.protocol.SessionState
 import com.synco.protocol.WireProtocol
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +47,17 @@ class ListenerAudioService : Service() {
 
     private val kalman = KalmanClockSync()
     private val clientId: String = UUID.randomUUID().toString()
+
+    @Volatile
+    private var clientDisplayName: String = deviceName()
+    @Volatile
+    private var clientAvatarId: Int = 0
+    @Volatile
+    private var lastRoomId: String = ""
+    @Volatile
+    private var lastHostName: String = ""
+    @Volatile
+    private var lastHostAvatarId: Int = 0
 
     @Volatile
     private var earbudOffsetMs: Int = 0
@@ -104,6 +116,11 @@ class ListenerAudioService : Service() {
                         intent.getIntExtra(EXTRA_OFFSET_MS, earbudOffsetMs)
                     )
                 }
+                clientDisplayName = intent.getStringExtra(EXTRA_CLIENT_NAME)
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: deviceName()
+                clientAvatarId = intent.getIntExtra(EXTRA_CLIENT_AVATAR_ID, 0)
                 val hotspotSsid = intent.getStringExtra(EXTRA_HOTSPOT_SSID)?.trim().orEmpty()
                 val hotspotPassphrase = intent.getStringExtra(EXTRA_HOTSPOT_PASSPHRASE).orEmpty()
                 val hotspotSecurity = intent.getStringExtra(EXTRA_HOTSPOT_SECURITY).orEmpty()
@@ -341,9 +358,10 @@ class ListenerAudioService : Service() {
                     if (client.isConnected) {
                         val leave = ControlMessage.Leave(
                             clientId = clientId,
-                            deviceName = deviceName(),
+                            deviceName = clientDisplayName,
                             udpAudioPort = port,
-                            earbudOffsetMs = earbudOffsetMs
+                            earbudOffsetMs = earbudOffsetMs,
+                            avatarId = clientAvatarId,
                         )
                         client.writeFrame(leave.encodeJson())
                     }
@@ -372,6 +390,10 @@ class ListenerAudioService : Service() {
         }
 
         stopNativeEngine()
+        lastRoomId = ""
+        lastHostName = ""
+        lastHostAvatarId = 0
+        _roomMembers.value = emptyList()
         if (!preserveError || _state.value !is SessionState.Error) {
             _state.value = SessionState.Idle
         }
@@ -394,9 +416,10 @@ class ListenerAudioService : Service() {
                 backoffMs = RECONNECT_INITIAL_MS
                 val joinMsg = ControlMessage.Join(
                     clientId = clientId,
-                    deviceName = deviceName(),
+                    deviceName = clientDisplayName,
                     udpAudioPort = localAudioPort,
-                    earbudOffsetMs = earbudOffsetMs
+                    earbudOffsetMs = earbudOffsetMs,
+                    avatarId = clientAvatarId,
                 )
                 client.writeFrame(joinMsg.encodeJson())
 
@@ -407,6 +430,15 @@ class ListenerAudioService : Service() {
                             if (msg.targetPlayDelayMs > 0) {
                                 targetPlayDelayMs = msg.targetPlayDelayMs
                             }
+                            lastRoomId = msg.roomId
+                            lastHostName = msg.hostName
+                            lastHostAvatarId = msg.hostAvatarId
+                            _roomMembers.value = buildRoomMembers(
+                                roomId = msg.roomId,
+                                hostName = msg.hostName,
+                                hostAvatarId = msg.hostAvatarId,
+                                clients = emptyList(),
+                            )
                             _state.value = if (synchronized(kalman) { kalman.isConverged }) {
                                 SessionState.Listening(msg.hostName)
                             } else {
@@ -418,6 +450,20 @@ class ListenerAudioService : Service() {
                             if (!mutedByNoisy.get() && NativeAudioBridge.isAvailable()) {
                                 NativeAudioBridge.nativeSetGain(gain)
                             }
+                            val effectiveHostName = msg.hostName.ifBlank { lastHostName }
+                            val effectiveHostAvatarId = if (msg.hostName.isNotBlank()) {
+                                lastHostName = msg.hostName
+                                lastHostAvatarId = msg.hostAvatarId
+                                msg.hostAvatarId
+                            } else {
+                                lastHostAvatarId
+                            }
+                            _roomMembers.value = buildRoomMembers(
+                                roomId = lastRoomId,
+                                hostName = effectiveHostName,
+                                hostAvatarId = effectiveHostAvatarId,
+                                clients = msg.clients,
+                            )
                         }
                         else -> Unit
                     }
@@ -573,6 +619,37 @@ class ListenerAudioService : Service() {
         }, "Synco-ListenerDelay").start()
     }
 
+    private fun buildRoomMembers(
+        roomId: String,
+        hostName: String,
+        hostAvatarId: Int,
+        clients: List<ControlMessage.ClientInfo>,
+    ): List<RoomMember> {
+        val members = ArrayList<RoomMember>(clients.size + 1)
+        if (hostName.isNotBlank()) {
+            members.add(
+                RoomMember(
+                    id = if (roomId.isNotBlank()) "host-$roomId" else "host",
+                    name = hostName,
+                    avatarId = hostAvatarId,
+                    isHost = true,
+                )
+            )
+        }
+        for (client in clients) {
+            members.add(
+                RoomMember(
+                    id = client.clientId,
+                    name = client.deviceName,
+                    avatarId = client.avatarId,
+                    isHost = false,
+                    earbudOffsetMs = client.earbudOffsetMs,
+                )
+            )
+        }
+        return members
+    }
+
     private fun deviceName(): String =
         listOfNotNull(Build.MANUFACTURER, Build.MODEL)
             .joinToString(" ")
@@ -625,9 +702,14 @@ class ListenerAudioService : Service() {
         const val EXTRA_HOTSPOT_SSID = "com.synco.extra.HOTSPOT_SSID"
         const val EXTRA_HOTSPOT_PASSPHRASE = "com.synco.extra.HOTSPOT_PASSPHRASE"
         const val EXTRA_HOTSPOT_SECURITY = "com.synco.extra.HOTSPOT_SECURITY"
+        const val EXTRA_CLIENT_NAME = "com.synco.extra.CLIENT_NAME"
+        const val EXTRA_CLIENT_AVATAR_ID = "com.synco.extra.CLIENT_AVATAR_ID"
 
         private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
         val state: StateFlow<SessionState> = _state.asStateFlow()
+
+        private val _roomMembers = MutableStateFlow<List<RoomMember>>(emptyList())
+        val roomMembers: StateFlow<List<RoomMember>> = _roomMembers.asStateFlow()
 
         private const val TAG = "ListenerAudioService"
         private const val NOTIFICATION_ID = 1002

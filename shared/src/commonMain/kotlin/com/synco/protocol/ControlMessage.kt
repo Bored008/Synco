@@ -16,7 +16,8 @@ sealed class ControlMessage {
         val channels: Int = WireProtocol.CHANNELS,
         val frameMs: Int = WireProtocol.FRAME_MS,
         val opusBitrate: Int = DEFAULT_OPUS_BITRATE,
-        val targetPlayDelayMs: Int = DEFAULT_TARGET_PLAY_DELAY_MS
+        val targetPlayDelayMs: Int = DEFAULT_TARGET_PLAY_DELAY_MS,
+        val hostAvatarId: Int = 0
     ) : ControlMessage() {
         override val type: String get() = TYPE_HELLO
     }
@@ -28,7 +29,8 @@ sealed class ControlMessage {
         val channels: Int = WireProtocol.CHANNELS,
         val frameMs: Int = WireProtocol.FRAME_MS,
         val opusBitrate: Int = DEFAULT_OPUS_BITRATE,
-        val targetPlayDelayMs: Int = DEFAULT_TARGET_PLAY_DELAY_MS
+        val targetPlayDelayMs: Int = DEFAULT_TARGET_PLAY_DELAY_MS,
+        val hostAvatarId: Int = 0
     ) : ControlMessage() {
         override val type: String get() = TYPE_WELCOME
     }
@@ -37,7 +39,8 @@ sealed class ControlMessage {
         val clientId: String,
         val deviceName: String,
         val udpAudioPort: Int,
-        val earbudOffsetMs: Int = 0
+        val earbudOffsetMs: Int = 0,
+        val avatarId: Int = 0
     ) : ControlMessage() {
         override val type: String get() = TYPE_JOIN
     }
@@ -46,7 +49,8 @@ sealed class ControlMessage {
         val clientId: String,
         val deviceName: String,
         val udpAudioPort: Int,
-        val earbudOffsetMs: Int = 0
+        val earbudOffsetMs: Int = 0,
+        val avatarId: Int = 0
     ) : ControlMessage() {
         override val type: String get() = TYPE_LEAVE
     }
@@ -54,7 +58,9 @@ sealed class ControlMessage {
     data class RoomState(
         val playing: Boolean,
         val globalGain: Double,
-        val clients: List<ClientInfo>
+        val clients: List<ClientInfo>,
+        val hostName: String = "",
+        val hostAvatarId: Int = 0
     ) : ControlMessage() {
         override val type: String get() = TYPE_ROOM_STATE
     }
@@ -70,20 +76,23 @@ sealed class ControlMessage {
         val clientId: String,
         val deviceName: String,
         val udpAudioPort: Int,
-        val earbudOffsetMs: Int = 0
+        val earbudOffsetMs: Int = 0,
+        val avatarId: Int = 0
     )
 
     fun encodeJson(): String = buildString {
         append('{')
         appendField("type", type)
         when (this@ControlMessage) {
-            is Hello -> appendSessionFields(roomId, hostName, sampleRate, channels, frameMs, opusBitrate, targetPlayDelayMs)
-            is Welcome -> appendSessionFields(roomId, hostName, sampleRate, channels, frameMs, opusBitrate, targetPlayDelayMs)
-            is Join -> appendClientFields(clientId, deviceName, udpAudioPort, clampEarbudOffsetMs(earbudOffsetMs))
-            is Leave -> appendClientFields(clientId, deviceName, udpAudioPort, clampEarbudOffsetMs(earbudOffsetMs))
+            is Hello -> appendSessionFields(roomId, hostName, sampleRate, channels, frameMs, opusBitrate, targetPlayDelayMs, hostAvatarId)
+            is Welcome -> appendSessionFields(roomId, hostName, sampleRate, channels, frameMs, opusBitrate, targetPlayDelayMs, hostAvatarId)
+            is Join -> appendClientFields(clientId, deviceName, udpAudioPort, clampEarbudOffsetMs(earbudOffsetMs), avatarId)
+            is Leave -> appendClientFields(clientId, deviceName, udpAudioPort, clampEarbudOffsetMs(earbudOffsetMs), avatarId)
             is RoomState -> {
                 append(",\"playing\":").append(playing)
                 append(",\"globalGain\":").append(formatFiniteDouble(globalGain))
+                append(",\"hostName\":").appendJsonString(hostName)
+                append(",\"hostAvatarId\":").append(hostAvatarId)
                 append(",\"clients\":[")
                 clients.forEachIndexed { index, client ->
                     if (index > 0) append(',')
@@ -92,6 +101,7 @@ sealed class ControlMessage {
                     append(",\"deviceName\":").appendJsonString(client.deviceName)
                     append(",\"udpAudioPort\":").append(client.udpAudioPort)
                     append(",\"earbudOffsetMs\":").append(clampEarbudOffsetMs(client.earbudOffsetMs))
+                    append(",\"avatarId\":").append(client.avatarId)
                     append('}')
                 }
                 append(']')
@@ -166,7 +176,8 @@ sealed class ControlMessage {
                         channels = root.optionalInt("channels", WireProtocol.CHANNELS) ?: return null,
                         frameMs = root.optionalInt("frameMs", WireProtocol.FRAME_MS) ?: return null,
                         opusBitrate = root.optionalInt("opusBitrate", DEFAULT_OPUS_BITRATE) ?: return null,
-                        targetPlayDelayMs = root.optionalInt("targetPlayDelayMs", DEFAULT_TARGET_PLAY_DELAY_MS) ?: return null
+                        targetPlayDelayMs = root.optionalInt("targetPlayDelayMs", DEFAULT_TARGET_PLAY_DELAY_MS) ?: return null,
+                        hostAvatarId = root.optionalInt("hostAvatarId", 0) ?: return null
                     )
                 }
                 TYPE_WELCOME -> {
@@ -179,7 +190,8 @@ sealed class ControlMessage {
                         channels = root.optionalInt("channels", WireProtocol.CHANNELS) ?: return null,
                         frameMs = root.optionalInt("frameMs", WireProtocol.FRAME_MS) ?: return null,
                         opusBitrate = root.optionalInt("opusBitrate", DEFAULT_OPUS_BITRATE) ?: return null,
-                        targetPlayDelayMs = root.optionalInt("targetPlayDelayMs", DEFAULT_TARGET_PLAY_DELAY_MS) ?: return null
+                        targetPlayDelayMs = root.optionalInt("targetPlayDelayMs", DEFAULT_TARGET_PLAY_DELAY_MS) ?: return null,
+                        hostAvatarId = root.optionalInt("hostAvatarId", 0) ?: return null
                     )
                 }
                 TYPE_JOIN -> {
@@ -187,12 +199,14 @@ sealed class ControlMessage {
                     val deviceName = root.string("deviceName") ?: return null
                     val udpAudioPort = root.int("udpAudioPort") ?: return null
                     val earbudOffsetMs = root.optionalInt("earbudOffsetMs", 0) ?: return null
+                    val avatarId = root.optionalInt("avatarId", 0) ?: return null
                     if (udpAudioPort !in 0..65535) return null
                     Join(
                         clientId = clientId,
                         deviceName = deviceName,
                         udpAudioPort = udpAudioPort,
-                        earbudOffsetMs = clampEarbudOffsetMs(earbudOffsetMs)
+                        earbudOffsetMs = clampEarbudOffsetMs(earbudOffsetMs),
+                        avatarId = avatarId
                     )
                 }
                 TYPE_LEAVE -> {
@@ -200,18 +214,22 @@ sealed class ControlMessage {
                     val deviceName = root.string("deviceName") ?: return null
                     val udpAudioPort = root.int("udpAudioPort") ?: return null
                     val earbudOffsetMs = root.optionalInt("earbudOffsetMs", 0) ?: return null
+                    val avatarId = root.optionalInt("avatarId", 0) ?: return null
                     if (udpAudioPort !in 0..65535) return null
                     Leave(
                         clientId = clientId,
                         deviceName = deviceName,
                         udpAudioPort = udpAudioPort,
-                        earbudOffsetMs = clampEarbudOffsetMs(earbudOffsetMs)
+                        earbudOffsetMs = clampEarbudOffsetMs(earbudOffsetMs),
+                        avatarId = avatarId
                     )
                 }
                 TYPE_ROOM_STATE -> {
                     val playing = root.boolean("playing") ?: return null
                     val globalGain = root.double("globalGain") ?: return null
                     if (!globalGain.isFinite()) return null
+                    val hostName = root.optionalString("hostName", "") ?: return null
+                    val hostAvatarId = root.optionalInt("hostAvatarId", 0) ?: return null
                     val rawClients = root.array("clients") ?: return null
                     val clients = ArrayList<ClientInfo>(rawClients.size)
                     for (item in rawClients) {
@@ -221,20 +239,24 @@ sealed class ControlMessage {
                         val deviceName = obj.string("deviceName") ?: return null
                         val udpAudioPort = obj.int("udpAudioPort") ?: return null
                         val earbudOffsetMs = obj.optionalInt("earbudOffsetMs", 0) ?: return null
+                        val avatarId = obj.optionalInt("avatarId", 0) ?: return null
                         if (udpAudioPort !in 0..65535) return null
                         clients.add(
                             ClientInfo(
                                 clientId = clientId,
                                 deviceName = deviceName,
                                 udpAudioPort = udpAudioPort,
-                                earbudOffsetMs = clampEarbudOffsetMs(earbudOffsetMs)
+                                earbudOffsetMs = clampEarbudOffsetMs(earbudOffsetMs),
+                                avatarId = avatarId
                             )
                         )
                     }
                     RoomState(
                         playing = playing,
                         globalGain = globalGain,
-                        clients = clients
+                        clients = clients,
+                        hostName = hostName,
+                        hostAvatarId = hostAvatarId
                     )
                 }
                 TYPE_SET_CLIENT_DELAY -> {
@@ -278,7 +300,8 @@ private fun StringBuilder.appendSessionFields(
     channels: Int,
     frameMs: Int,
     opusBitrate: Int,
-    targetPlayDelayMs: Int
+    targetPlayDelayMs: Int,
+    hostAvatarId: Int
 ) {
     append(",\"roomId\":").appendJsonString(roomId)
     append(",\"hostName\":").appendJsonString(hostName)
@@ -287,18 +310,21 @@ private fun StringBuilder.appendSessionFields(
     append(",\"frameMs\":").append(frameMs)
     append(",\"opusBitrate\":").append(opusBitrate)
     append(",\"targetPlayDelayMs\":").append(targetPlayDelayMs)
+    append(",\"hostAvatarId\":").append(hostAvatarId)
 }
 
 private fun StringBuilder.appendClientFields(
     clientId: String,
     deviceName: String,
     udpAudioPort: Int,
-    earbudOffsetMs: Int
+    earbudOffsetMs: Int,
+    avatarId: Int
 ) {
     append(",\"clientId\":").appendJsonString(clientId)
     append(",\"deviceName\":").appendJsonString(deviceName)
     append(",\"udpAudioPort\":").append(udpAudioPort)
     append(",\"earbudOffsetMs\":").append(earbudOffsetMs)
+    append(",\"avatarId\":").append(avatarId)
 }
 
 private fun StringBuilder.appendJsonString(value: String): StringBuilder {
@@ -356,6 +382,11 @@ private fun Map<String, Any?>.int(key: String): Int? {
 private fun Map<String, Any?>.optionalInt(key: String, default: Int): Int? {
     if (!containsKey(key) || this[key] == null) return default
     return int(key)
+}
+
+private fun Map<String, Any?>.optionalString(key: String, default: String): String? {
+    if (!containsKey(key) || this[key] == null) return default
+    return string(key)
 }
 
 private fun Map<String, Any?>.double(key: String): Double? {
