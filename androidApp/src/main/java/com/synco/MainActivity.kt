@@ -57,6 +57,7 @@ import com.synco.network.EphemeralHotspotState
 import com.synco.network.NsdDiscovery
 import com.synco.network.QrCodeGenerator
 import com.synco.protocol.ControlMessage
+import com.synco.protocol.LatencyTelemetry
 import com.synco.protocol.RoomLink
 import com.synco.protocol.RoomMember
 import com.synco.protocol.SessionState
@@ -98,6 +99,9 @@ class MainActivity : ComponentActivity() {
     private var hostIpText by mutableStateOf("")
     private var sessionState by mutableStateOf<SessionState>(SessionState.Idle)
     private var roomLink by mutableStateOf<String?>(null)
+    private var joinedRoomLink by mutableStateOf<String?>(null)
+    private var wasListenerActive = false
+    private var latencyTelemetry by mutableStateOf(LatencyTelemetry())
     private var useEphemeralHotspot by mutableStateOf(false)
     private var ephemeralHotspotState by mutableStateOf<EphemeralHotspotState>(EphemeralHotspotState.Inactive)
     private var lastRoom by mutableStateOf<RoomLink?>(null)
@@ -121,6 +125,7 @@ class MainActivity : ComponentActivity() {
             return@registerForActivityResult
         }
         hostIpText = parsed.host
+        joinedRoomLink = parsed.encode()
         saveLastRoom(parsed)
         launchListenerWithPermissions(parsed)
     }
@@ -232,6 +237,15 @@ class MainActivity : ComponentActivity() {
                 } else if (roomLink != null) {
                     roomLink = null
                 }
+                if (wasListenerActive && !combined.isListenerActive) {
+                    joinedRoomLink = null
+                }
+                wasListenerActive = combined.isListenerActive
+            }
+        }
+        lifecycleScope.launch {
+            ListenerAudioService.latencyTelemetry.collect { telemetry ->
+                latencyTelemetry = telemetry
             }
         }
 
@@ -294,6 +308,8 @@ class MainActivity : ComponentActivity() {
                             profileAvatarId = profileAvatarId,
                             onSaveProfile = { name, avatarId -> saveProfile(name, avatarId) },
                             roomMembers = roomMembers,
+                            latencyTelemetry = latencyTelemetry,
+                            joinedRoomLink = joinedRoomLink,
                         )
                     }
 
@@ -494,6 +510,7 @@ class MainActivity : ComponentActivity() {
             name = room.serviceName,
         )
         hostIpText = room.hostIp
+        joinedRoomLink = target.encode()
         saveLastRoom(target)
         launchListenerWithPermissions(target)
     }
@@ -501,6 +518,7 @@ class MainActivity : ComponentActivity() {
     private fun onRejoinLastRoomTapped() {
         val saved = lastRoom ?: return
         hostIpText = saved.host
+        joinedRoomLink = saved.encode()
         launchListenerWithPermissions(saved)
     }
 
@@ -549,6 +567,7 @@ class MainActivity : ComponentActivity() {
             action = ListenerAudioService.ACTION_STOP
         }
         runCatching { startService(intent) }
+        joinedRoomLink = null
     }
 
     private fun onJoinTapped() {
@@ -557,6 +576,7 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "Enter a host IP or valid synco:// link", Toast.LENGTH_SHORT).show()
             return
         }
+        joinedRoomLink = target.encode()
         saveLastRoom(target)
         launchListenerWithPermissions(target)
     }

@@ -26,6 +26,7 @@ import com.synco.network.UdpAudioTransport
 import com.synco.network.UdpSyncClient
 import com.synco.protocol.ControlMessage
 import com.synco.protocol.KalmanClockSync
+import com.synco.protocol.LatencyTelemetry
 import com.synco.protocol.RoomMember
 import com.synco.protocol.SessionState
 import com.synco.protocol.WireProtocol
@@ -46,6 +47,7 @@ class ListenerAudioService : Service() {
     private val loggedOpusUnavailable = AtomicBoolean(false)
 
     private val kalman = KalmanClockSync()
+    private val latencySamples = ArrayDeque<Float>(MAX_LATENCY_SAMPLES)
     private val clientId: String = UUID.randomUUID().toString()
 
     @Volatile
@@ -394,6 +396,10 @@ class ListenerAudioService : Service() {
         lastHostName = ""
         lastHostAvatarId = 0
         _roomMembers.value = emptyList()
+        synchronized(latencySamples) {
+            latencySamples.clear()
+        }
+        _latencyTelemetry.value = LatencyTelemetry()
         if (!preserveError || _state.value !is SessionState.Error) {
             _state.value = SessionState.Idle
         }
@@ -492,15 +498,35 @@ class ListenerAudioService : Service() {
 
     private fun runSyncLoop(syncClient: UdpSyncClient) {
         while (running.get()) {
-            try {
+            val best = try {
                 syncClient.runBurst(kalman)
             } catch (e: IOException) {
                 if (running.get()) {
                     Log.w(TAG, "Sync burst failed: ${e.message}")
                 }
+                null
             }
+            if (!running.get()) break
 
-            val converged = synchronized(kalman) { kalman.isConverged }
+            val (converged, driftUsPerSec) = synchronized(kalman) {
+                kalman.isConverged to kalman.driftUsPerSec
+            }
+            if (best != null) {
+                val rttMs = ((best.maxErrorUs * 2.0) / 1000.0).toFloat().coerceAtLeast(0f)
+                val snapshot = synchronized(latencySamples) {
+                    if (latencySamples.size >= MAX_LATENCY_SAMPLES) {
+                        latencySamples.removeFirst()
+                    }
+                    latencySamples.addLast(rttMs)
+                    latencySamples.toList()
+                }
+                _latencyTelemetry.value = LatencyTelemetry(
+                    samplesMs = snapshot,
+                    currentMs = rttMs,
+                    driftUsPerSec = driftUsPerSec,
+                    isLocked = converged,
+                )
+            }
             if (converged && _state.value !is SessionState.Listening) {
                 val hostName = (_state.value as? SessionState.Syncing)?.hostName
                 _state.value = SessionState.Listening(hostName)
@@ -711,10 +737,14 @@ class ListenerAudioService : Service() {
         private val _roomMembers = MutableStateFlow<List<RoomMember>>(emptyList())
         val roomMembers: StateFlow<List<RoomMember>> = _roomMembers.asStateFlow()
 
+        private val _latencyTelemetry = MutableStateFlow(LatencyTelemetry())
+        val latencyTelemetry: StateFlow<LatencyTelemetry> = _latencyTelemetry.asStateFlow()
+
         private const val TAG = "ListenerAudioService"
         private const val NOTIFICATION_ID = 1002
         private const val SYNC_RETRY_MS = 250L
         private const val SYNC_INTERVAL_MS = 10_000L
+        private const val MAX_LATENCY_SAMPLES = 30
         private const val RECONNECT_INITIAL_MS = 500L
         private const val RECONNECT_MAX_MS = 8_000L
         private const val THREAD_JOIN_TIMEOUT_MS = 500L

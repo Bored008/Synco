@@ -1,5 +1,6 @@
 package com.synco.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,17 +52,23 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.synco.protocol.LatencyTelemetry
 import com.synco.protocol.RoomMember
 import com.synco.protocol.SessionState
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val MIN_OFFSET_MS = -500f
@@ -119,6 +126,8 @@ fun SyncoScreen(
     profileAvatarId: Int = 0,
     onSaveProfile: (name: String, avatarId: Int) -> Unit = { _, _ -> },
     roomMembers: List<RoomMember> = emptyList(),
+    latencyTelemetry: LatencyTelemetry = LatencyTelemetry(),
+    joinedRoomLink: String? = null,
 ) {
     var earbudOffsetMs by remember { mutableFloatStateOf(0f) }
     var selectedTab by remember { mutableStateOf(DashboardTab.HOME) }
@@ -174,6 +183,7 @@ fun SyncoScreen(
                     )
                     JoinRoomCard(
                         isListenerActive = isListenerActive,
+                        joinedRoomLink = joinedRoomLink,
                         discoveredRooms = discoveredRooms,
                         hostIpText = hostIpText,
                         onHostIpChange = onHostIpChange,
@@ -186,11 +196,6 @@ fun SyncoScreen(
                         onRejoinLastRoom = onRejoinLastRoom,
                         onScanQr = onScanQr,
                         roomMembers = roomMembers,
-                    )
-                    NowSyncingCard(
-                        active = sessionState.isActive,
-                        statusLabel = sessionState.label,
-                        offsetLabel = offsetLabel,
                     )
                 }
 
@@ -214,17 +219,18 @@ fun SyncoScreen(
                 }
 
                 DashboardTab.TUNE -> {
+                    NowSyncingCard(
+                        active = sessionState.isActive,
+                        statusLabel = sessionState.label,
+                        offsetLabel = offsetLabel,
+                    )
+                    LatencyGraphCard(telemetry = latencyTelemetry)
                     EarbudTrimCard(
                         earbudOffsetMs = earbudOffsetMs,
                         roundedOffset = roundedOffset,
                         offsetLabel = offsetLabel,
                         isActive = sessionState.isActive,
                         onOffsetChange = ::updateOffset,
-                    )
-                    NowSyncingCard(
-                        active = sessionState.isActive,
-                        statusLabel = sessionState.label,
-                        offsetLabel = offsetLabel,
                     )
                 }
 
@@ -432,16 +438,6 @@ private fun HostRoomCard(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
-                } else {
-                    Text(
-                        text = if (useEphemeralHotspot) {
-                            "Creates a temporary hotspot and QR that closes when the room ends."
-                        } else {
-                            "One-tap join on the same Wi-Fi or hotspot."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SyncoPalette.MutedInk,
-                    )
                 }
 
                 if (isHosting && hostQrContent != null) {
@@ -465,21 +461,7 @@ private fun HostRoomCard(
                 }
 
                 if (!roomLink.isNullOrBlank()) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = SyncoShapes.Pill,
-                        color = SyncoPalette.HostCobaltSoft,
-                        border = SyncoPalette.InkBorder,
-                    ) {
-                        Text(
-                            text = roomLink,
-                            style = SyncoMonoStyle,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                        )
-                    }
+                    RoomLinkChip(link = roomLink)
                 }
 
                 if (isHosting) {
@@ -572,6 +554,7 @@ private fun HostModePill(
 @Composable
 private fun JoinRoomCard(
     isListenerActive: Boolean,
+    joinedRoomLink: String?,
     discoveredRooms: List<String>,
     hostIpText: String,
     onHostIpChange: (String) -> Unit,
@@ -692,6 +675,10 @@ private fun JoinRoomCard(
                     }
                 }
 
+                if (!joinedRoomLink.isNullOrBlank()) {
+                    RoomLinkChip(link = joinedRoomLink)
+                }
+
                 if (isListenerActive) {
                     RoomMembersBox(members = roomMembers)
                     Button(
@@ -739,7 +726,7 @@ private fun JoinRoomCard(
                             border = SyncoPalette.InkDividerBorder,
                         ) {
                             Text(
-                                text = "Scanning local Wi-Fi for active Synco rooms.",
+                                text = "No rooms found nearby",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SyncoPalette.MutedInk,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
@@ -824,7 +811,7 @@ private fun JoinRoomCard(
                     ),
                 ) {
                     Text(
-                        text = if (manualInputExpanded) "Hide synco:// link input" else "Paste synco:// link",
+                        text = if (manualInputExpanded) "Hide link" else "Paste link",
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
@@ -923,7 +910,7 @@ private fun RoomMembersBox(members: List<RoomMember>) {
 
             if (members.isEmpty()) {
                 Text(
-                    text = "Waiting for members to appear.",
+                    text = "No members yet.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SyncoPalette.MutedInk,
                 )
@@ -1056,12 +1043,282 @@ private fun NowSyncingCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Trim: $offsetLabel",
+                    text = offsetLabel,
                     style = SyncoMonoStyle.copy(fontSize = 11.sp),
                 )
             }
         }
     }
+}
+
+@Composable
+private fun RoomLinkChip(link: String) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(link) { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SyncoShapes.Pill,
+        color = SyncoPalette.HostCobaltSoft,
+        border = SyncoPalette.InkBorder,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = link,
+                style = SyncoMonoStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Surface(
+                shape = SyncoShapes.Pill,
+                color = if (copied) Color(0xFFA6EAD9) else SyncoPalette.PureWhite,
+                border = SyncoPalette.InkBorder,
+                modifier = Modifier
+                    .clip(SyncoShapes.Pill)
+                    .clickable {
+                        clipboard.setText(AnnotatedString(link))
+                        copied = true
+                    },
+            ) {
+                Text(
+                    text = if (copied) "Copied" else "Copy",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = SyncoPalette.Ink,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LatencyGraphCard(telemetry: LatencyTelemetry) {
+    val samples = telemetry.samplesMs
+    val cardBorder = BorderStroke(1.5.dp, Color(0xFF1B1F27))
+    val cobalt = Color(0xFF2D55D6)
+    val ink = Color(0xFF1B1F27)
+    val mint = Color(0xFFA6EAD9)
+    val cream = Color(0xFFF6F3EA)
+    val currentText = if (samples.isEmpty()) "--" else "${formatOneDecimal(telemetry.currentMs)} ms"
+    val minText = if (samples.isEmpty()) "--" else formatOneDecimal(telemetry.minMs)
+    val avgText = if (samples.isEmpty()) "--" else formatOneDecimal(telemetry.avgMs)
+    val maxText = if (samples.isEmpty()) "--" else formatOneDecimal(telemetry.maxMs)
+    val driftText = "${formatSignedOneDecimal(telemetry.driftUsPerSec)} ppm"
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = Color(0xFFFCFBF7),
+        border = cardBorder,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "LATENCY GRAPH",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = ink,
+                    )
+                    Surface(
+                        shape = SyncoShapes.Pill,
+                        color = if (telemetry.isLocked) mint else cream,
+                        border = SyncoPalette.InkDividerBorder,
+                    ) {
+                        Text(
+                            text = if (telemetry.isLocked) "LOCKED" else "WAITING",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = ink,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Surface(
+                    shape = SyncoShapes.Pill,
+                    color = SyncoPalette.HostCobaltSoft,
+                    border = SyncoPalette.InkDividerBorder,
+                ) {
+                    Text(
+                        text = currentText,
+                        style = SyncoMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                        color = ink,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = SyncoShapes.InnerTile,
+                color = SyncoPalette.PureWhite,
+                border = SyncoPalette.InkDividerBorder,
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(116.dp)
+                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                ) {
+                    val w = size.width
+                    val h = size.height
+                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                    val gridColor = ink.copy(alpha = 0.14f)
+                    listOf(0.1f, 0.5f, 0.9f).forEach { frac ->
+                        val gy = h * frac
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(0f, gy),
+                            end = Offset(w, gy),
+                            strokeWidth = 1.dp.toPx(),
+                            pathEffect = dashEffect,
+                        )
+                    }
+
+                    if (samples.isEmpty()) {
+                        val baselineY = h * 0.5f
+                        drawLine(
+                            color = cobalt.copy(alpha = 0.35f),
+                            start = Offset(0f, baselineY),
+                            end = Offset(w, baselineY),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        return@Canvas
+                    }
+
+                    val minVal = samples.minOrNull() ?: 0f
+                    val maxVal = samples.maxOrNull() ?: 1f
+                    val pad = ((maxVal - minVal) * 0.2f).coerceAtLeast(1f)
+                    val lo = (minVal - pad).coerceAtLeast(0f)
+                    val hi = (maxVal + pad).coerceAtLeast(lo + 1f)
+                    val span = (hi - lo).coerceAtLeast(0.1f)
+
+                    val points = if (samples.size == 1) {
+                        val y = h - ((samples[0] - lo) / span).coerceIn(0f, 1f) * h
+                        listOf(Offset(0f, y), Offset(w, y))
+                    } else {
+                        val stepX = w / (samples.size - 1).toFloat()
+                        samples.mapIndexed { idx, value ->
+                            val norm = ((value - lo) / span).coerceIn(0f, 1f)
+                            Offset(idx * stepX, h - norm * h)
+                        }
+                    }
+
+                    val linePath = Path().apply {
+                        moveTo(points.first().x, points.first().y)
+                        for (i in 1 until points.size) {
+                            lineTo(points[i].x, points[i].y)
+                        }
+                    }
+                    val fillPath = Path().apply {
+                        addPath(linePath)
+                        lineTo(points.last().x, h)
+                        lineTo(points.first().x, h)
+                        close()
+                    }
+
+                    drawPath(
+                        path = fillPath,
+                        color = cobalt.copy(alpha = 0.16f),
+                    )
+                    drawPath(
+                        path = linePath,
+                        color = cobalt,
+                        style = Stroke(
+                            width = 2.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                        ),
+                    )
+                    val last = points.last()
+                    drawCircle(
+                        color = SyncoPalette.PureWhite,
+                        radius = 5.5.dp.toPx(),
+                        center = last,
+                    )
+                    drawCircle(
+                        color = cobalt,
+                        radius = 4.dp.toPx(),
+                        center = last,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LatencyStat(label = "Min", value = minText)
+                LatencyStat(label = "Avg", value = avgText)
+                LatencyStat(label = "Max", value = maxText)
+                LatencyStat(label = "Drift", value = driftText)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LatencyStat(label: String, value: String) {
+    Column(horizontalAlignment = Alignment.Start) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = SyncoPalette.MutedInk,
+        )
+        Text(
+            text = value,
+            style = SyncoMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+            color = SyncoPalette.Ink,
+            maxLines = 1,
+        )
+    }
+}
+
+private fun formatOneDecimal(value: Float): String {
+    val scaled = (value * 10f).roundToInt()
+    val sign = if (scaled < 0) "-" else ""
+    val absScaled = abs(scaled)
+    return "$sign${absScaled / 10}.${absScaled % 10}"
+}
+
+private fun formatSignedOneDecimal(value: Double): String {
+    val scaled = (value * 10.0).roundToInt()
+    val sign = when {
+        scaled > 0 -> "+"
+        scaled < 0 -> "-"
+        else -> ""
+    }
+    val absScaled = abs(scaled)
+    return "$sign${absScaled / 10}.${absScaled % 10}"
 }
 
 @Composable
@@ -1201,12 +1458,6 @@ private fun EarbudTrimCard(
                         Text(text = "+50 ms", style = MaterialTheme.typography.labelLarge)
                     }
                 }
-
-                Text(
-                    text = "Cancel SBC, AAC, aptX, or LDAC earbud delay differences per phone.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SyncoPalette.MutedInk,
-                )
             }
         }
     }
@@ -1301,7 +1552,7 @@ private fun ProfileEditorCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "DISPLAY NAME",
+                        text = "NAME",
                         style = MaterialTheme.typography.labelSmall,
                         color = SyncoPalette.Ink,
                     )
@@ -1313,7 +1564,7 @@ private fun ProfileEditorCard(
                         shape = SyncoShapes.InnerTile,
                         placeholder = {
                             Text(
-                                text = "Enter your name",
+                                text = "Your name",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = SyncoPalette.MutedInk,
                             )
@@ -1335,7 +1586,7 @@ private fun ProfileEditorCard(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "AVATAR COLOR",
+                        text = "AVATAR",
                         style = MaterialTheme.typography.labelSmall,
                         color = SyncoPalette.Ink,
                     )
@@ -1390,7 +1641,7 @@ private fun ProfileEditorCard(
                     ),
                 ) {
                     Text(
-                        text = "Save Profile",
+                        text = "Save",
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
