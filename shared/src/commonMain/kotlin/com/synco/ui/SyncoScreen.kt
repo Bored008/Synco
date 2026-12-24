@@ -36,6 +36,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -132,6 +134,12 @@ fun SyncoScreen(
     roomMembers: List<RoomMember> = emptyList(),
     latencyTelemetry: LatencyTelemetry = LatencyTelemetry(),
     joinedRoomLink: String? = null,
+    exclusiveAudio: Boolean = true,
+    onExclusiveAudioChange: (Boolean) -> Unit = {},
+    pauseOnDisconnect: Boolean = true,
+    onPauseOnDisconnectChange: (Boolean) -> Unit = {},
+    pauseReason: String? = null,
+    onResumeAudio: () -> Unit = {},
 ) {
     var earbudOffsetMs by remember { mutableFloatStateOf(0f) }
     var selectedTab by remember { mutableStateOf(DashboardTab.HOME) }
@@ -235,6 +243,14 @@ fun SyncoScreen(
                         offsetLabel = offsetLabel,
                         isActive = sessionState.isActive,
                         onOffsetChange = ::updateOffset,
+                    )
+                    PlaybackControlsCard(
+                        exclusiveAudio = exclusiveAudio,
+                        onExclusiveAudioChange = onExclusiveAudioChange,
+                        pauseOnDisconnect = pauseOnDisconnect,
+                        onPauseOnDisconnectChange = onPauseOnDisconnectChange,
+                        pauseReason = pauseReason,
+                        onResumeAudio = onResumeAudio,
                     )
                 }
 
@@ -1628,6 +1644,140 @@ private fun EarbudTrimCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlaybackControlsCard(
+    exclusiveAudio: Boolean,
+    onExclusiveAudioChange: (Boolean) -> Unit,
+    pauseOnDisconnect: Boolean,
+    onPauseOnDisconnectChange: (Boolean) -> Unit,
+    pauseReason: String?,
+    onResumeAudio: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SyncoShapes.Card,
+        color = SyncoPalette.Surface,
+        border = SyncoPalette.InkBorder,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "PLAYBACK CONTROLS",
+                style = MaterialTheme.typography.labelSmall,
+                color = SyncoPalette.MutedInk,
+            )
+
+            if (!pauseReason.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = SyncoShapes.InnerTile,
+                    color = SyncoPalette.StickerYellow,
+                    border = SyncoPalette.InkBorder,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = pauseReason,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SyncoPalette.Ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = onResumeAudio,
+                            shape = SyncoShapes.Pill,
+                            border = SyncoPalette.InkBorder,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SyncoPalette.HostCobalt,
+                                contentColor = SyncoPalette.PureWhite,
+                            ),
+                            modifier = Modifier.height(34.dp),
+                        ) {
+                            Text(
+                                text = "Resume",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
+            }
+
+            PlaybackToggleRow(
+                title = "Exclusive audio",
+                subtitle = "Auto-pause for other apps, resume when idle",
+                checked = exclusiveAudio,
+                onCheckedChange = onExclusiveAudioChange,
+            )
+
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = SyncoPalette.Hairline,
+            )
+
+            PlaybackToggleRow(
+                title = "Stop on disconnect",
+                subtitle = "Mute if earbuds unplug or disconnect",
+                checked = pauseOnDisconnect,
+                onCheckedChange = onPauseOnDisconnectChange,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaybackToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) },
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = SyncoPalette.Ink,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = SyncoPalette.MutedInk,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = SyncoPalette.PureWhite,
+                checkedTrackColor = SyncoPalette.HostCobalt,
+                checkedBorderColor = SyncoPalette.Ink,
+                uncheckedThumbColor = SyncoPalette.Ink,
+                uncheckedTrackColor = SyncoPalette.SurfaceSubtle,
+                uncheckedBorderColor = SyncoPalette.Ink,
+            ),
+        )
     }
 }
 

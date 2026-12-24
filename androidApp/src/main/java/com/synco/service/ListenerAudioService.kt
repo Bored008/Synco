@@ -7,7 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -15,7 +18,9 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -44,11 +49,32 @@ class ListenerAudioService : Service() {
 
     private val running = AtomicBoolean(false)
     private val mutedByNoisy = AtomicBoolean(false)
+    private val mutedByFocus = AtomicBoolean(false)
     private val loggedOpusUnavailable = AtomicBoolean(false)
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioPolicyLock = Any()
+    private var focusRequest: AudioFocusRequest? = null
+    private var playbackCallback: AudioManager.AudioPlaybackCallback? = null
+    private var playbackCallbackRegistered = false
+    private val resumeFocusRunnable = Runnable {
+        if (running.get() && exclusiveAudio && mutedByFocus.get()) {
+            requestExclusiveFocus()
+        }
+    }
 
     private val kalman = KalmanClockSync()
     private val latencySamples = ArrayDeque<Float>(MAX_LATENCY_SAMPLES)
     private val clientId: String = UUID.randomUUID().toString()
+
+    @Volatile
+    private var exclusiveAudio: Boolean = true
+    @Volatile
+    private var pauseOnDisconnect: Boolean = true
+    @Volatile
+    private var currentGlobalGain: Float = 1.0f
+    @Volatile
+    private var maxMonitoredConfigsDuringMute: Int = 0
 
     @Volatile
     private var clientDisplayName: String = deviceName()
@@ -81,11 +107,28 @@ class ListenerAudioService : Service() {
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && pauseOnDisconnect) {
                 mutedByNoisy.set(true)
-                if (NativeAudioBridge.isAvailable()) {
-                    NativeAudioBridge.nativeSetGain(0.0f)
-                }
+                applyEffectiveGain()
+            }
+        }
+    }
+
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                cancelPendingResume()
+                mutedByFocus.set(true)
+                maxMonitoredConfigsDuringMute = countMonitoredActivePlaybacks()
+                applyEffectiveGain()
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                cancelPendingResume()
+                mutedByFocus.set(false)
+                maxMonitoredConfigsDuringMute = 0
+                applyEffectiveGain()
             }
         }
     }
@@ -104,6 +147,46 @@ class ListenerAudioService : Service() {
                 sendEarbudOffsetUpdate(updated)
                 return START_NOT_STICKY
             }
+            ACTION_UPDATE_AUDIO_SETTINGS -> {
+                val prevExclusive = exclusiveAudio
+                if (intent.hasExtra(EXTRA_EXCLUSIVE_AUDIO)) {
+                    exclusiveAudio = intent.getBooleanExtra(EXTRA_EXCLUSIVE_AUDIO, exclusiveAudio)
+                }
+                if (intent.hasExtra(EXTRA_PAUSE_ON_DISCONNECT)) {
+                    pauseOnDisconnect = intent.getBooleanExtra(EXTRA_PAUSE_ON_DISCONNECT, pauseOnDisconnect)
+                }
+                if (!pauseOnDisconnect && mutedByNoisy.get()) {
+                    mutedByNoisy.set(false)
+                }
+                if (exclusiveAudio) {
+                    if (running.get()) {
+                        registerPlaybackCallbackIfNeeded()
+                        if (!prevExclusive || mutedByFocus.get()) {
+                            requestExclusiveFocus()
+                        }
+                    }
+                } else {
+                    cancelPendingResume()
+                    unregisterPlaybackCallback()
+                    abandonExclusiveFocus()
+                    mutedByFocus.set(false)
+                    maxMonitoredConfigsDuringMute = 0
+                }
+                applyEffectiveGain()
+                return START_NOT_STICKY
+            }
+            ACTION_RESUME_AUDIO -> {
+                cancelPendingResume()
+                mutedByNoisy.set(false)
+                if (exclusiveAudio && running.get()) {
+                    requestExclusiveFocus()
+                } else {
+                    mutedByFocus.set(false)
+                    maxMonitoredConfigsDuringMute = 0
+                }
+                applyEffectiveGain()
+                return START_NOT_STICKY
+            }
             ACTION_START, null -> {
                 val hostIp = intent?.getStringExtra(EXTRA_HOST_IP)?.trim()
                 if (hostIp.isNullOrEmpty()) {
@@ -117,6 +200,12 @@ class ListenerAudioService : Service() {
                     earbudOffsetMs = ControlMessage.clampEarbudOffsetMs(
                         intent.getIntExtra(EXTRA_OFFSET_MS, earbudOffsetMs)
                     )
+                }
+                if (intent.hasExtra(EXTRA_EXCLUSIVE_AUDIO)) {
+                    exclusiveAudio = intent.getBooleanExtra(EXTRA_EXCLUSIVE_AUDIO, true)
+                }
+                if (intent.hasExtra(EXTRA_PAUSE_ON_DISCONNECT)) {
+                    pauseOnDisconnect = intent.getBooleanExtra(EXTRA_PAUSE_ON_DISCONNECT, true)
                 }
                 clientDisplayName = intent.getStringExtra(EXTRA_CLIENT_NAME)
                     ?.trim()
@@ -153,6 +242,9 @@ class ListenerAudioService : Service() {
         if (running.get() || hotspotCallback != null || audioTransport != null || controlClient != null) {
             stopSession()
         } else {
+            cancelPendingResume()
+            unregisterPlaybackCallback()
+            abandonExclusiveFocus()
             unregisterHotspotCallback()
             stopNativeEngine()
         }
@@ -287,6 +379,131 @@ class ListenerAudioService : Service() {
         }
     }
 
+    private fun applyEffectiveGain() {
+        val noisy = mutedByNoisy.get()
+        val focus = mutedByFocus.get()
+        val gain = if (noisy || focus) 0.0f else currentGlobalGain
+        if (NativeAudioBridge.isAvailable()) {
+            NativeAudioBridge.nativeSetGain(gain)
+        }
+        _pauseReason.value = when {
+            noisy -> PAUSE_REASON_DISCONNECTED
+            focus -> PAUSE_REASON_OTHER_APP
+            else -> null
+        }
+    }
+
+    private fun getOrCreateFocusRequest(): AudioFocusRequest {
+        return synchronized(audioPolicyLock) {
+            focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
+                .build()
+                .also { focusRequest = it }
+        }
+    }
+
+    private fun requestExclusiveFocus(): Boolean {
+        val am = getSystemService(AudioManager::class.java) ?: return false
+        val result = am.requestAudioFocus(getOrCreateFocusRequest())
+        return if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            cancelPendingResume()
+            mutedByFocus.set(false)
+            maxMonitoredConfigsDuringMute = 0
+            applyEffectiveGain()
+            true
+        } else {
+            mutedByFocus.set(true)
+            maxMonitoredConfigsDuringMute = maxOf(
+                maxMonitoredConfigsDuringMute,
+                countMonitoredActivePlaybacks(am),
+            )
+            applyEffectiveGain()
+            false
+        }
+    }
+
+    private fun abandonExclusiveFocus() {
+        val am = getSystemService(AudioManager::class.java)
+        val req = synchronized(audioPolicyLock) {
+            val current = focusRequest
+            focusRequest = null
+            current
+        }
+        if (am != null && req != null) {
+            runCatching { am.abandonAudioFocusRequest(req) }
+        }
+    }
+
+    private fun registerPlaybackCallbackIfNeeded() {
+        if (!running.get() || !exclusiveAudio) return
+        val am = getSystemService(AudioManager::class.java) ?: return
+        synchronized(audioPolicyLock) {
+            if (playbackCallbackRegistered) return
+            val callback = object : AudioManager.AudioPlaybackCallback() {
+                override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+                    handlePlaybackConfigChanged(configs)
+                }
+            }
+            am.registerAudioPlaybackCallback(callback, mainHandler)
+            playbackCallback = callback
+            playbackCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterPlaybackCallback() {
+        val am = getSystemService(AudioManager::class.java)
+        val callback = synchronized(audioPolicyLock) {
+            if (!playbackCallbackRegistered) return
+            playbackCallbackRegistered = false
+            val current = playbackCallback
+            playbackCallback = null
+            current
+        }
+        if (am != null && callback != null) {
+            runCatching { am.unregisterAudioPlaybackCallback(callback) }
+        }
+    }
+
+    private fun handlePlaybackConfigChanged(configs: List<AudioPlaybackConfiguration>) {
+        if (!mutedByFocus.get() || !exclusiveAudio || !running.get()) {
+            cancelPendingResume()
+            return
+        }
+        val monitoredCount = configs.count { it.audioAttributes?.usage in MONITORED_AUDIO_USAGES }
+        if (monitoredCount > maxMonitoredConfigsDuringMute) {
+            maxMonitoredConfigsDuringMute = monitoredCount
+            cancelPendingResume()
+            return
+        }
+        if (monitoredCount == 0 || monitoredCount < maxMonitoredConfigsDuringMute) {
+            scheduleFocusResume()
+        } else {
+            cancelPendingResume()
+        }
+    }
+
+    private fun countMonitoredActivePlaybacks(
+        audioManager: AudioManager? = getSystemService(AudioManager::class.java),
+    ): Int {
+        val configs = audioManager?.activePlaybackConfigurations ?: return 0
+        return configs.count { it.audioAttributes?.usage in MONITORED_AUDIO_USAGES }
+    }
+
+    private fun scheduleFocusResume() {
+        mainHandler.removeCallbacks(resumeFocusRunnable)
+        mainHandler.postDelayed(resumeFocusRunnable, FOCUS_RESUME_DEBOUNCE_MS)
+    }
+
+    private fun cancelPendingResume() {
+        mainHandler.removeCallbacks(resumeFocusRunnable)
+    }
+
     private fun startSession(
         hostIp: String,
         network: Network? = null,
@@ -295,6 +512,9 @@ class ListenerAudioService : Service() {
         stopSession(keepHotspotCallback = keepHotspotCallback)
 
         mutedByNoisy.set(false)
+        mutedByFocus.set(false)
+        currentGlobalGain = 1.0f
+        maxMonitoredConfigsDuringMute = 0
         loggedOpusUnavailable.set(false)
         targetPlayDelayMs = ControlMessage.DEFAULT_TARGET_PLAY_DELAY_MS
         synchronized(kalman) {
@@ -326,6 +546,11 @@ class ListenerAudioService : Service() {
         }
         audioTransport = transport
         running.set(true)
+        if (exclusiveAudio) {
+            registerPlaybackCallbackIfNeeded()
+            requestExclusiveFocus()
+        }
+        applyEffectiveGain()
         _state.value = SessionState.Connecting(hostIp)
 
         val syncClient = UdpSyncClient(hostIp, WireProtocol.SYNC_PORT, network = network)
@@ -346,6 +571,13 @@ class ListenerAudioService : Service() {
         preserveError: Boolean = false,
     ) {
         running.set(false)
+        cancelPendingResume()
+        unregisterPlaybackCallback()
+        abandonExclusiveFocus()
+        mutedByNoisy.set(false)
+        mutedByFocus.set(false)
+        maxMonitoredConfigsDuringMute = 0
+        _pauseReason.value = null
 
         if (!keepHotspotCallback) {
             unregisterHotspotCallback()
@@ -452,10 +684,8 @@ class ListenerAudioService : Service() {
                             }
                         }
                         is ControlMessage.RoomState -> {
-                            val gain = msg.globalGain.toFloat().coerceAtLeast(0.0f)
-                            if (!mutedByNoisy.get() && NativeAudioBridge.isAvailable()) {
-                                NativeAudioBridge.nativeSetGain(gain)
-                            }
+                            currentGlobalGain = msg.globalGain.toFloat().coerceAtLeast(0.0f)
+                            applyEffectiveGain()
                             val effectiveHostName = msg.hostName.ifBlank { lastHostName }
                             val effectiveHostAvatarId = if (msg.hostName.isNotBlank()) {
                                 lastHostName = msg.hostName
@@ -723,8 +953,12 @@ class ListenerAudioService : Service() {
         const val ACTION_START = "com.synco.action.LISTENER_START"
         const val ACTION_STOP = "com.synco.action.LISTENER_STOP"
         const val ACTION_SET_EARBUD_OFFSET = "com.synco.action.SET_EARBUD_OFFSET"
+        const val ACTION_UPDATE_AUDIO_SETTINGS = "com.synco.action.UPDATE_AUDIO_SETTINGS"
+        const val ACTION_RESUME_AUDIO = "com.synco.action.RESUME_AUDIO"
         const val EXTRA_HOST_IP = "com.synco.extra.HOST_IP"
         const val EXTRA_OFFSET_MS = "com.synco.extra.OFFSET_MS"
+        const val EXTRA_EXCLUSIVE_AUDIO = "com.synco.extra.EXCLUSIVE_AUDIO"
+        const val EXTRA_PAUSE_ON_DISCONNECT = "com.synco.extra.PAUSE_ON_DISCONNECT"
         const val EXTRA_HOTSPOT_SSID = "com.synco.extra.HOTSPOT_SSID"
         const val EXTRA_HOTSPOT_PASSPHRASE = "com.synco.extra.HOTSPOT_PASSPHRASE"
         const val EXTRA_HOTSPOT_SECURITY = "com.synco.extra.HOTSPOT_SECURITY"
@@ -740,8 +974,21 @@ class ListenerAudioService : Service() {
         private val _latencyTelemetry = MutableStateFlow(LatencyTelemetry())
         val latencyTelemetry: StateFlow<LatencyTelemetry> = _latencyTelemetry.asStateFlow()
 
+        private val _pauseReason = MutableStateFlow<String?>(null)
+        val pauseReason: StateFlow<String?> = _pauseReason.asStateFlow()
+
         private const val TAG = "ListenerAudioService"
         private const val NOTIFICATION_ID = 1002
+        private const val FOCUS_RESUME_DEBOUNCE_MS = 600L
+        private const val PAUSE_REASON_OTHER_APP = "Paused for another app"
+        private const val PAUSE_REASON_DISCONNECTED = "Muted: headset disconnected"
+        private val MONITORED_AUDIO_USAGES = setOf(
+            AudioAttributes.USAGE_MEDIA,
+            AudioAttributes.USAGE_GAME,
+            AudioAttributes.USAGE_VOICE_COMMUNICATION,
+            AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING,
+            AudioAttributes.USAGE_ALARM,
+        )
         private const val SYNC_RETRY_MS = 250L
         private const val SYNC_INTERVAL_MS = 10_000L
         private const val MAX_LATENCY_SAMPLES = 30

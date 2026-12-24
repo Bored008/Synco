@@ -84,6 +84,8 @@ class MainActivity : ComponentActivity() {
         const val KEY_LAST_SECURITY = "last_room_security"
         const val KEY_PROFILE_NAME = "profile_name"
         const val KEY_PROFILE_AVATAR_ID = "profile_avatar_id"
+        const val KEY_EXCLUSIVE_AUDIO = "exclusive_audio"
+        const val KEY_PAUSE_ON_DISCONNECT = "pause_on_disconnect"
     }
 
     private enum class PendingAction {
@@ -102,6 +104,9 @@ class MainActivity : ComponentActivity() {
     private var joinedRoomLink by mutableStateOf<String?>(null)
     private var wasListenerActive = false
     private var latencyTelemetry by mutableStateOf(LatencyTelemetry())
+    private var exclusiveAudio by mutableStateOf(true)
+    private var pauseOnDisconnect by mutableStateOf(true)
+    private var pauseReason by mutableStateOf<String?>(null)
     private var useEphemeralHotspot by mutableStateOf(false)
     private var ephemeralHotspotState by mutableStateOf<EphemeralHotspotState>(EphemeralHotspotState.Inactive)
     private var lastRoom by mutableStateOf<RoomLink?>(null)
@@ -208,6 +213,7 @@ class MainActivity : ComponentActivity() {
         nsdDiscovery = NsdDiscovery(applicationContext)
         lastRoom = loadLastRoom()
         loadProfile()
+        loadAudioSettings()
         checkForAppUpdate()
         lifecycleScope.launch {
             combine(
@@ -246,6 +252,11 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             ListenerAudioService.latencyTelemetry.collect { telemetry ->
                 latencyTelemetry = telemetry
+            }
+        }
+        lifecycleScope.launch {
+            ListenerAudioService.pauseReason.collect { reason ->
+                pauseReason = reason
             }
         }
 
@@ -310,6 +321,12 @@ class MainActivity : ComponentActivity() {
                             roomMembers = roomMembers,
                             latencyTelemetry = latencyTelemetry,
                             joinedRoomLink = joinedRoomLink,
+                            exclusiveAudio = exclusiveAudio,
+                            onExclusiveAudioChange = { onExclusiveAudioChanged(it) },
+                            pauseOnDisconnect = pauseOnDisconnect,
+                            onPauseOnDisconnectChange = { onPauseOnDisconnectChanged(it) },
+                            pauseReason = pauseReason,
+                            onResumeAudio = { onResumeAudioTapped() },
                         )
                     }
 
@@ -624,6 +641,8 @@ class MainActivity : ComponentActivity() {
             putExtra(ListenerAudioService.EXTRA_OFFSET_MS, currentEarbudOffsetMs)
             putExtra(ListenerAudioService.EXTRA_CLIENT_NAME, profileName)
             putExtra(ListenerAudioService.EXTRA_CLIENT_AVATAR_ID, profileAvatarId)
+            putExtra(ListenerAudioService.EXTRA_EXCLUSIVE_AUDIO, exclusiveAudio)
+            putExtra(ListenerAudioService.EXTRA_PAUSE_ON_DISCONNECT, pauseOnDisconnect)
             if (target.hasEphemeralHotspot) {
                 putExtra(ListenerAudioService.EXTRA_HOTSPOT_SSID, target.ssid)
                 putExtra(ListenerAudioService.EXTRA_HOTSPOT_PASSPHRASE, target.passphrase)
@@ -677,6 +696,50 @@ class MainActivity : ComponentActivity() {
             .putString(KEY_PROFILE_NAME, cleaned)
             .putInt(KEY_PROFILE_AVATAR_ID, avatarId)
             .apply()
+    }
+
+    private fun loadAudioSettings() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        exclusiveAudio = prefs.getBoolean(KEY_EXCLUSIVE_AUDIO, true)
+        pauseOnDisconnect = prefs.getBoolean(KEY_PAUSE_ON_DISCONNECT, true)
+    }
+
+    private fun saveAudioSettings() {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_EXCLUSIVE_AUDIO, exclusiveAudio)
+            .putBoolean(KEY_PAUSE_ON_DISCONNECT, pauseOnDisconnect)
+            .apply()
+    }
+
+    private fun onExclusiveAudioChanged(enabled: Boolean) {
+        exclusiveAudio = enabled
+        saveAudioSettings()
+        pushAudioSettingsToService()
+    }
+
+    private fun onPauseOnDisconnectChanged(enabled: Boolean) {
+        pauseOnDisconnect = enabled
+        saveAudioSettings()
+        pushAudioSettingsToService()
+    }
+
+    private fun pushAudioSettingsToService() {
+        if (!sessionState.isListenerActive) return
+        val intent = Intent(this, ListenerAudioService::class.java).apply {
+            action = ListenerAudioService.ACTION_UPDATE_AUDIO_SETTINGS
+            putExtra(ListenerAudioService.EXTRA_EXCLUSIVE_AUDIO, exclusiveAudio)
+            putExtra(ListenerAudioService.EXTRA_PAUSE_ON_DISCONNECT, pauseOnDisconnect)
+        }
+        runCatching { startService(intent) }
+    }
+
+    private fun onResumeAudioTapped() {
+        if (!sessionState.isListenerActive) return
+        val intent = Intent(this, ListenerAudioService::class.java).apply {
+            action = ListenerAudioService.ACTION_RESUME_AUDIO
+        }
+        runCatching { startService(intent) }
     }
 
     private fun currentRoomName(): String =
