@@ -95,7 +95,10 @@ jobs:
         with:
           tag_name: v${{ env.APP_VERSION }}
           name: Synco v${{ env.APP_VERSION }}
-          body: Synco v${{ env.APP_VERSION }} for Android. See the changes below.
+          body: |
+            Synco v${{ env.APP_VERSION }} for Android. See the changes below.
+
+            Commit: ${{ github.sha }}
           prerelease: false
           make_latest: "true"
           generate_release_notes: true

@@ -104,9 +104,9 @@ object AppUpdater {
     }
 
     /**
-     * Checks GitHub Releases (falling back to the rolling `latest` endpoint) and returns
-     * [UpdateInfo] when the remote commit SHA differs from [currentSha]. Safe to call from a
-     * background thread.
+     * Checks the rolling `latest` GitHub Release as the authoritative source for the newest commit
+     * SHA and APK asset, then fetches recent versioned releases for readable What's New notes when
+     * an update is available. Safe to call from a background thread.
      */
     fun checkForUpdate(
         currentSha: String = BuildConfig.GIT_SHA,
@@ -118,25 +118,41 @@ object AppUpdater {
             return null
         }
 
-        val candidates = listOf(apiUrl, fallbackApiUrl)
-            .filter { it.isNotBlank() }
-            .distinct()
-
-        for (endpoint in candidates) {
-            val payload = fetchJsonPayload(endpoint) ?: continue
-            val parseResult = runCatching {
-                val trimmed = payload.trimStart()
-                if (trimmed.startsWith("[")) {
-                    parseReleasesArray(JSONArray(trimmed), currentSha)
-                } else {
-                    parseSingleRelease(JSONObject(trimmed), currentSha)
-                }
+        val latestPayload = fallbackApiUrl
+            .takeIf { it.isNotBlank() }
+            ?.let(::fetchJsonPayload)
+        if (latestPayload != null) {
+            val latestInfo = runCatching {
+                parseSingleRelease(JSONObject(latestPayload.trimStart()), currentSha)
             }.onFailure { e ->
-                Log.w(TAG, "Failed to parse release response from $endpoint: ${e.message}")
+                Log.w(TAG, "Failed to parse latest release from $fallbackApiUrl: ${e.message}")
             }
-            if (parseResult.isSuccess) return parseResult.getOrNull()
+            if (latestInfo.isSuccess) {
+                val base = latestInfo.getOrNull() ?: return null
+                val historyPayload = apiUrl.takeIf { it.isNotBlank() }?.let(::fetchJsonPayload)
+                val entries = historyPayload?.let { payload ->
+                    runCatching { parseVersionedEntries(JSONArray(payload.trimStart())) }
+                        .onFailure { e ->
+                            Log.w(TAG, "Failed to parse release history from $apiUrl: ${e.message}")
+                        }
+                        .getOrDefault(emptyList())
+                }.orEmpty()
+                val newest = entries.firstOrNull()
+                val previous = if (entries.size > 1) entries.drop(1) else emptyList()
+                return base.copy(
+                    version = newest?.version ?: base.version,
+                    releaseNotes = newest?.notes ?: base.releaseNotes,
+                    previousReleases = previous,
+                )
+            }
         }
-        return null
+
+        val listPayload = apiUrl.takeIf { it.isNotBlank() }?.let(::fetchJsonPayload) ?: return null
+        return runCatching {
+            parseReleasesArray(JSONArray(listPayload.trimStart()), currentSha)
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to parse release list from $apiUrl: ${e.message}")
+        }.getOrNull()
     }
 
     private fun fetchJsonPayload(apiUrl: String): String? {
@@ -163,6 +179,25 @@ object AppUpdater {
         }
     }
 
+    private fun parseVersionedEntries(releases: JSONArray): List<ReleaseEntry> {
+        val entries = mutableListOf<ReleaseEntry>()
+        for (i in 0 until releases.length()) {
+            val release = releases.optJSONObject(i) ?: continue
+            if (release.optBoolean("draft", false)) continue
+            if (release.optBoolean("prerelease", false)) continue
+            val tag = release.optString("tag_name", "").trim()
+            if (tag.isEmpty() || tag.equals("latest", ignoreCase = true)) continue
+            entries.add(
+                ReleaseEntry(
+                    version = tag,
+                    notes = cleanReleaseNotes(release.optString("body", "")),
+                    publishedAt = release.optString("published_at", ""),
+                ),
+            )
+        }
+        return entries
+    }
+
     private fun parseReleasesArray(releases: JSONArray, currentSha: String): UpdateInfo? {
         var latestRelease: JSONObject? = null
         val versionedReleases = mutableListOf<JSONObject>()
@@ -186,15 +221,7 @@ object AppUpdater {
         }
 
         val (downloadUrl, sizeBytes) = extractApkAsset(primary) ?: return null
-        val entries = versionedReleases.mapNotNull { release ->
-            val tag = release.optString("tag_name", "").trim()
-            if (tag.isEmpty()) return@mapNotNull null
-            ReleaseEntry(
-                version = tag,
-                notes = cleanReleaseNotes(release.optString("body", "")),
-                publishedAt = release.optString("published_at", ""),
-            )
-        }
+        val entries = parseVersionedEntries(releases)
         val newest = entries.firstOrNull()
         val previous = if (entries.size > 1) entries.drop(1) else emptyList()
 
