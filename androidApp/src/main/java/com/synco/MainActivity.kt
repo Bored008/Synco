@@ -287,12 +287,24 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
-            ListenerAudioService.latencyTelemetry.collect { telemetry ->
+            combine(
+                HostAudioService.state,
+                HostAudioService.latencyTelemetry,
+                ListenerAudioService.latencyTelemetry,
+            ) { hostState, hostTelemetry, listenerTelemetry ->
+                if (hostState is SessionState.Hosting) hostTelemetry else listenerTelemetry
+            }.collect { telemetry ->
                 latencyTelemetry = telemetry
             }
         }
         lifecycleScope.launch {
-            ListenerAudioService.pauseReason.collect { reason ->
+            combine(
+                HostAudioService.state,
+                HostAudioService.pauseReason,
+                ListenerAudioService.pauseReason,
+            ) { hostState, hostReason, listenerReason ->
+                if (hostState is SessionState.Hosting) hostReason else listenerReason
+            }.collect { reason ->
                 pauseReason = reason
             }
         }
