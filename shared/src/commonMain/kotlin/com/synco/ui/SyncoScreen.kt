@@ -2,9 +2,11 @@ package com.synco.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -62,7 +64,9 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -70,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.synco.protocol.LatencyTelemetry
 import com.synco.protocol.RoomMember
 import com.synco.protocol.SessionState
@@ -140,6 +145,14 @@ fun SyncoScreen(
     onPauseOnDisconnectChange: (Boolean) -> Unit = {},
     pauseReason: String? = null,
     onResumeAudio: () -> Unit = {},
+    isHostAdmin: Boolean = false,
+    onSetDj: (memberId: String) -> Unit = {},
+    onKickMember: (memberId: String) -> Unit = {},
+    djInvited: Boolean = false,
+    isDjSharing: Boolean = false,
+    onAcceptDj: () -> Unit = {},
+    onDeclineDj: () -> Unit = {},
+    onStopDjSharing: () -> Unit = {},
 ) {
     var earbudOffsetMs by remember { mutableFloatStateOf(0f) }
     var selectedTab by remember { mutableStateOf(DashboardTab.HOME) }
@@ -190,6 +203,9 @@ fun SyncoScreen(
                         ephemeralHotspotStatus = ephemeralHotspotStatus,
                         hostQrContent = hostQrContent,
                         roomMembers = roomMembers,
+                        isHostAdmin = isHostAdmin,
+                        onSetDj = onSetDj,
+                        onKickMember = onKickMember,
                         onStartHost = onStartHost,
                         onStopHost = onStopHost,
                     )
@@ -208,6 +224,11 @@ fun SyncoScreen(
                         onRejoinLastRoom = onRejoinLastRoom,
                         onScanQr = onScanQr,
                         roomMembers = roomMembers,
+                        djInvited = djInvited,
+                        isDjSharing = isDjSharing,
+                        onAcceptDj = onAcceptDj,
+                        onDeclineDj = onDeclineDj,
+                        onStopDjSharing = onStopDjSharing,
                     )
                 }
 
@@ -220,6 +241,9 @@ fun SyncoScreen(
                         ephemeralHotspotStatus = ephemeralHotspotStatus,
                         hostQrContent = hostQrContent,
                         roomMembers = roomMembers,
+                        isHostAdmin = isHostAdmin,
+                        onSetDj = onSetDj,
+                        onKickMember = onKickMember,
                         onStartHost = onStartHost,
                         onStopHost = onStopHost,
                     )
@@ -375,6 +399,9 @@ private fun HostRoomCard(
     ephemeralHotspotStatus: String?,
     hostQrContent: (@Composable () -> Unit)?,
     roomMembers: List<RoomMember>,
+    isHostAdmin: Boolean = false,
+    onSetDj: (memberId: String) -> Unit = {},
+    onKickMember: (memberId: String) -> Unit = {},
     onStartHost: () -> Unit,
     onStopHost: () -> Unit,
 ) {
@@ -485,7 +512,12 @@ private fun HostRoomCard(
                 }
 
                 if (isHosting) {
-                    RoomMembersBox(members = roomMembers)
+                    RoomMembersBox(
+                        members = roomMembers,
+                        isHostAdmin = isHostAdmin,
+                        onSetDj = onSetDj,
+                        onKickMember = onKickMember,
+                    )
                 }
 
                 Button(
@@ -587,6 +619,11 @@ private fun JoinRoomCard(
     onRejoinLastRoom: () -> Unit,
     onScanQr: () -> Unit,
     roomMembers: List<RoomMember>,
+    djInvited: Boolean = false,
+    isDjSharing: Boolean = false,
+    onAcceptDj: () -> Unit = {},
+    onDeclineDj: () -> Unit = {},
+    onStopDjSharing: () -> Unit = {},
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -700,6 +737,117 @@ private fun JoinRoomCard(
                 }
 
                 if (isListenerActive) {
+                    if (djInvited) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = SyncoShapes.InnerTile,
+                            color = SyncoPalette.StickerYellow,
+                            border = SyncoPalette.InkBorder,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "You have the aux",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SyncoPalette.Ink,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Button(
+                                        onClick = onAcceptDj,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp),
+                                        shape = SyncoShapes.Pill,
+                                        border = SyncoPalette.InkBorder,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = SyncoPalette.HostCobalt,
+                                            contentColor = SyncoPalette.PureWhite,
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = "Share Audio",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = onDeclineDj,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp),
+                                        shape = SyncoShapes.Pill,
+                                        border = SyncoPalette.InkBorder,
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = SyncoPalette.PureWhite,
+                                            contentColor = SyncoPalette.Ink,
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = "Decline",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isDjSharing) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = SyncoShapes.Pill,
+                            color = SyncoPalette.JoinMint,
+                            border = SyncoPalette.InkBorder,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Sharing your audio as DJ",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = SyncoPalette.Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = onStopDjSharing,
+                                    shape = SyncoShapes.Pill,
+                                    border = SyncoPalette.InkBorder,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = SyncoPalette.HostCoral,
+                                        contentColor = SyncoPalette.Ink,
+                                    ),
+                                    modifier = Modifier.height(32.dp),
+                                ) {
+                                    Text(
+                                        text = "Stop",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     RoomMembersBox(members = roomMembers)
                     Button(
                         onClick = onStopListener,
@@ -889,9 +1037,17 @@ private fun JoinRoomCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-private fun RoomMembersBox(members: List<RoomMember>) {
+private fun RoomMembersBox(
+    members: List<RoomMember>,
+    isHostAdmin: Boolean = false,
+    onSetDj: (memberId: String) -> Unit = {},
+    onKickMember: (memberId: String) -> Unit = {},
+) {
+    val haptics = LocalHapticFeedback.current
+    var selectedMember by remember { mutableStateOf<RoomMember?>(null) }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = SyncoShapes.InnerTile,
@@ -928,6 +1084,14 @@ private fun RoomMembersBox(members: List<RoomMember>) {
                 }
             }
 
+            if (isHostAdmin) {
+                Text(
+                    text = "Hold an avatar to change DJ or remove",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = SyncoPalette.MutedInk,
+                )
+            }
+
             if (members.isEmpty()) {
                 Text(
                     text = "No members yet.",
@@ -941,19 +1105,43 @@ private fun RoomMembersBox(members: List<RoomMember>) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     members.forEach { member ->
+                        val itemModifier = if (isHostAdmin) {
+                            Modifier
+                                .width(64.dp)
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        selectedMember = member
+                                    },
+                                )
+                        } else {
+                            Modifier.width(64.dp)
+                        }
                         Column(
-                            modifier = Modifier.width(64.dp),
+                            modifier = itemModifier,
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Box(contentAlignment = Alignment.BottomCenter) {
+                            Box(
+                                modifier = Modifier.size(56.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 UserAvatarCircle(
                                     name = member.name,
                                     avatarId = member.avatarId,
                                     size = 48.dp,
                                 )
+                                if (member.isDj) {
+                                    DjMusicNoteBadge(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 2.dp, y = (-2).dp),
+                                    )
+                                }
                                 if (member.isHost) {
                                     Surface(
+                                        modifier = Modifier.align(Alignment.BottomCenter),
                                         shape = SyncoShapes.Sticker,
                                         color = SyncoPalette.StickerYellow,
                                         border = SyncoPalette.InkDividerBorder,
@@ -979,6 +1167,228 @@ private fun RoomMembersBox(members: List<RoomMember>) {
                                 textAlign = TextAlign.Center,
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    selectedMember?.let { member ->
+        MemberRoleDialog(
+            member = member,
+            onDismiss = { selectedMember = null },
+            onMakeDj = {
+                selectedMember = null
+                onSetDj(member.id)
+            },
+            onTakeBackAux = {
+                selectedMember = null
+                onSetDj("host")
+            },
+            onRemoveMember = {
+                selectedMember = null
+                onKickMember(member.id)
+            },
+        )
+    }
+}
+
+@Composable
+private fun DjMusicNoteBadge(
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Color(0xFFFAF03E))
+            .border(BorderStroke(1.5.dp, Color(0xFF1B1F27)), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(size * 0.62f)) {
+            val w = this.size.width
+            val h = this.size.height
+            val ink = Color(0xFF1B1F27)
+            // Note head (tilted oval approximation)
+            drawOval(
+                color = ink,
+                topLeft = Offset(w * 0.14f, h * 0.56f),
+                size = Size(w * 0.42f, h * 0.30f),
+            )
+            // Stem
+            val stemX = w * 0.53f
+            drawLine(
+                color = ink,
+                start = Offset(stemX, h * 0.70f),
+                end = Offset(stemX, h * 0.14f),
+                strokeWidth = 1.6.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            // Eighth-note flag
+            val flag = Path().apply {
+                moveTo(stemX, h * 0.14f)
+                quadraticTo(w * 0.90f, h * 0.24f, w * 0.80f, h * 0.48f)
+            }
+            drawPath(
+                path = flag,
+                color = ink,
+                style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MemberRoleDialog(
+    member: RoomMember,
+    onDismiss: () -> Unit,
+    onMakeDj: () -> Unit,
+    onTakeBackAux: () -> Unit,
+    onRemoveMember: () -> Unit,
+) {
+    val roleLabel = when {
+        member.isHost && member.isDj -> "Host & DJ"
+        member.isHost -> "Host"
+        member.isDj -> "DJ"
+        else -> "Listener"
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFFFCFBF7),
+            border = BorderStroke(1.5.dp, Color(0xFF1B1F27)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(modifier = Modifier.size(60.dp), contentAlignment = Alignment.Center) {
+                    UserAvatarCircle(
+                        name = member.name,
+                        avatarId = member.avatarId,
+                        size = 54.dp,
+                    )
+                    if (member.isDj) {
+                        DjMusicNoteBadge(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 2.dp, y = (-2).dp),
+                        )
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = member.name.ifBlank { "Listener" },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = SyncoPalette.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Surface(
+                        shape = SyncoShapes.Pill,
+                        color = if (member.isDj) Color(0xFFFAF03E) else SyncoPalette.SurfaceSubtle,
+                        border = SyncoPalette.InkDividerBorder,
+                    ) {
+                        Text(
+                            text = roleLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = SyncoPalette.Ink,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!member.isDj) {
+                        Button(
+                            onClick = onMakeDj,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp),
+                            shape = SyncoShapes.Pill,
+                            border = SyncoPalette.InkBorder,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF2D55D6),
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            Text(
+                                text = "Make DJ (Pass the Aux)",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    if (member.isDj && !member.isHost) {
+                        Button(
+                            onClick = onTakeBackAux,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp),
+                            shape = SyncoShapes.Pill,
+                            border = SyncoPalette.InkBorder,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF2D55D6),
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            Text(
+                                text = "Take Back Aux",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    if (!member.isHost) {
+                        Button(
+                            onClick = onRemoveMember,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp),
+                            shape = SyncoShapes.Pill,
+                            border = SyncoPalette.InkBorder,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFFF715B),
+                                contentColor = Color(0xFF1B1F27),
+                            ),
+                        ) {
+                            Text(
+                                text = "Remove from Room",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp),
+                        shape = SyncoShapes.Pill,
+                    ) {
+                        Text(
+                            text = "Close",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = SyncoPalette.MutedInk,
+                        )
                     }
                 }
             }

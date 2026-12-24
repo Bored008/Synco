@@ -82,9 +82,14 @@ class HostAudioService : Service() {
     private var captureSource: AudioCaptureSource? = null
     @Volatile
     private var encoderInitialized = false
+    @Volatile
+    private var activeSourceId: String = ""
+    @Volatile
+    private var lastRemoteDjPacketMs: Long = 0L
 
     private var tcpThread: Thread? = null
     private var syncThread: Thread? = null
+    private var relayThread: Thread? = null
     private var clientExecutor: ExecutorService? = null
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -96,10 +101,24 @@ class HostAudioService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stop()
-            stopSelf(startId)
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stop()
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            ACTION_SET_DJ -> {
+                if (serversStarted.get()) {
+                    handleSetDj(intent.getStringExtra(EXTRA_TARGET_CLIENT_ID))
+                }
+                return START_NOT_STICKY
+            }
+            ACTION_KICK_CLIENT -> {
+                if (serversStarted.get()) {
+                    handleKickClient(intent.getStringExtra(EXTRA_TARGET_CLIENT_ID))
+                }
+                return START_NOT_STICKY
+            }
         }
 
         val projectionResultCode = intent?.getIntExtra(
@@ -231,6 +250,13 @@ class HostAudioService : Service() {
                 isDaemon = true
                 start()
             }
+
+            relayThread = Thread({
+                runRemoteDjRelayLoop(audioTransport)
+            }, "synco-udp-relay").apply {
+                isDaemon = true
+                start()
+            }
         }
     }
 
@@ -277,6 +303,10 @@ class HostAudioService : Service() {
                     }
                     is ControlMessage.Leave -> {
                         clients.remove(msg.clientId)
+                        if (activeSourceId == msg.clientId) {
+                            activeSourceId = ""
+                            lastRemoteDjPacketMs = 0L
+                        }
                         if (registeredClientId == msg.clientId) {
                             registeredClientId = null
                         }
@@ -304,10 +334,100 @@ class HostAudioService : Service() {
                     if (existing.connection === conn) null else existing
                 }
                 if (removed == null) {
+                    if (activeSourceId == id) {
+                        activeSourceId = ""
+                        lastRemoteDjPacketMs = 0L
+                    }
                     broadcastRoomState()
                 }
             }
             conn.close()
+        }
+    }
+
+    private fun handleSetDj(rawTargetClientId: String?) {
+        val targetId = rawTargetClientId?.trim().orEmpty()
+        if (targetId.isEmpty() || targetId == "host" || targetId == "host-$roomId") {
+            activeSourceId = ""
+            lastRemoteDjPacketMs = 0L
+            broadcastRoomState()
+            return
+        }
+        if (!clients.containsKey(targetId)) {
+            Log.w(TAG, "Ignoring ACTION_SET_DJ for disconnected client: $targetId")
+            return
+        }
+        activeSourceId = targetId
+        lastRemoteDjPacketMs = 0L
+        broadcastRoomState()
+    }
+
+    private fun handleKickClient(rawTargetClientId: String?) {
+        val targetId = rawTargetClientId?.trim().orEmpty()
+        if (targetId.isEmpty()) return
+        val removed = clients.remove(targetId)
+        if (activeSourceId == targetId) {
+            activeSourceId = ""
+            lastRemoteDjPacketMs = 0L
+        }
+        if (removed != null) {
+            val kickJson = ControlMessage.Kick(
+                clientId = targetId,
+                reason = "Removed by host",
+            ).encodeJson()
+            val executor = clientExecutor
+            if (executor != null && !executor.isShutdown) {
+                try {
+                    executor.execute {
+                        try {
+                            removed.connection.writeFrame(kickJson)
+                        } catch (_: IOException) {
+                            // Best-effort delivery before closing socket.
+                        } finally {
+                            removed.connection.close()
+                        }
+                    }
+                } catch (_: Throwable) {
+                    removed.connection.close()
+                }
+            } else {
+                removed.connection.close()
+            }
+        }
+        broadcastRoomState()
+    }
+
+    private fun isRemoteDjStreaming(): Boolean {
+        val lastMs = lastRemoteDjPacketMs
+        return lastMs > 0L && (System.currentTimeMillis() - lastMs) <= REMOTE_DJ_ACTIVE_WINDOW_MS
+    }
+
+    private fun runRemoteDjRelayLoop(transport: UdpAudioTransport) {
+        while (serversStarted.get()) {
+            val packet = try {
+                transport.receive()
+            } catch (_: IOException) {
+                if (!serversStarted.get()) break
+                continue
+            } ?: continue
+
+            val djId = activeSourceId
+            if (djId.isBlank()) continue
+            val djClient = clients[djId] ?: continue
+            val senderIp = packet.sender?.address ?: continue
+            if (senderIp != djClient.audioTarget.address) continue
+
+            lastRemoteDjPacketMs = System.currentTimeMillis()
+            val targets = clients.values
+                .filter { it.info.clientId != djId }
+                .map { it.audioTarget }
+            if (targets.isEmpty()) continue
+
+            val relayHeader = packet.header.copy(
+                seq = audioSeq.getAndIncrement(),
+                targetPlayTimeUs = (System.nanoTime() / 1_000L) + TARGET_PLAY_DELAY_US,
+            )
+            sendSafely(transport, relayHeader, packet.payload, targets, packet.payload.size)
         }
     }
 
@@ -324,12 +444,14 @@ class HostAudioService : Service() {
             }
             return
         }
+        val currentSourceId = activeSourceId
         val state = ControlMessage.RoomState(
-            playing = captureSource?.isRunning == true,
+            playing = captureSource?.isRunning == true || (currentSourceId.isNotBlank() && isRemoteDjStreaming()),
             globalGain = 1.0,
             clients = snapshot.map { it.info },
             hostName = hostDisplayName,
             hostAvatarId = hostAvatarId,
+            activeSourceId = currentSourceId,
         )
         val json = state.encodeJson()
         for (client in snapshot) {
@@ -382,6 +504,7 @@ class HostAudioService : Service() {
     }
 
     private fun onCapturedFrame(pcm: FloatArray, isSilent: Boolean) {
+        if (activeSourceId.isNotBlank() && isRemoteDjStreaming()) return
         val transport = udpAudioTransport ?: return
         val targets = clients.values.map { it.audioTarget }
         if (targets.isEmpty()) return
@@ -519,6 +642,8 @@ class HostAudioService : Service() {
 
     private fun stop() {
         serversStarted.set(false)
+        activeSourceId = ""
+        lastRemoteDjPacketMs = 0L
         stopEphemeralHotspot()
         stopCapture()
 
@@ -528,6 +653,7 @@ class HostAudioService : Service() {
         val executor: ExecutorService?
         val tThread: Thread?
         val sThread: Thread?
+        val rThread: Thread?
         synchronized(stateLock) {
             server = tcpServer
             tcpServer = null
@@ -541,6 +667,8 @@ class HostAudioService : Service() {
             tcpThread = null
             sThread = syncThread
             syncThread = null
+            rThread = relayThread
+            relayThread = null
         }
 
         server?.stop()
@@ -556,6 +684,7 @@ class HostAudioService : Service() {
         executor?.shutdownNow()
         joinQuietly(tThread)
         joinQuietly(sThread)
+        joinQuietly(rThread)
         releaseLocks()
         _roomMembers.value = emptyList()
         if (_state.value !is SessionState.Error) {
@@ -571,6 +700,8 @@ class HostAudioService : Service() {
             clientCount = clientSnapshot.size,
             capturing = captureSource?.isRunning == true,
         )
+        val currentSourceId = activeSourceId
+        val hostIsDj = currentSourceId.isBlank() || currentSourceId == "host" || currentSourceId == "host-$roomId"
         val members = ArrayList<RoomMember>(clientSnapshot.size + 1)
         members.add(
             RoomMember(
@@ -578,6 +709,7 @@ class HostAudioService : Service() {
                 name = hostDisplayName,
                 avatarId = hostAvatarId,
                 isHost = true,
+                isDj = hostIsDj,
             )
         )
         for (client in clientSnapshot) {
@@ -588,6 +720,7 @@ class HostAudioService : Service() {
                     avatarId = client.info.avatarId,
                     isHost = false,
                     earbudOffsetMs = client.info.earbudOffsetMs,
+                    isDj = client.info.clientId == currentSourceId,
                 )
             )
         }
@@ -655,9 +788,13 @@ class HostAudioService : Service() {
         private const val TAG = "HostAudioService"
         private const val NOTIFICATION_ID = 1001
         private const val TARGET_PLAY_DELAY_US = 80_000L
+        private const val REMOTE_DJ_ACTIVE_WINDOW_MS = 1_500L
 
         const val ACTION_START = "com.synco.service.host.ACTION_START"
         const val ACTION_STOP = "com.synco.service.host.ACTION_STOP"
+        const val ACTION_SET_DJ = "com.synco.service.host.ACTION_SET_DJ"
+        const val ACTION_KICK_CLIENT = "com.synco.service.host.ACTION_KICK_CLIENT"
+        const val EXTRA_TARGET_CLIENT_ID = "com.synco.extra.TARGET_CLIENT_ID"
         const val EXTRA_MEDIA_PROJECTION_RESULT_CODE = "com.synco.extra.MEDIA_PROJECTION_RESULT_CODE"
         const val EXTRA_MEDIA_PROJECTION_DATA = "com.synco.extra.MEDIA_PROJECTION_DATA"
         const val EXTRA_ENABLE_EPHEMERAL_HOTSPOT = "com.synco.extra.ENABLE_EPHEMERAL_HOTSPOT"

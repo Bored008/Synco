@@ -60,7 +60,8 @@ sealed class ControlMessage {
         val globalGain: Double,
         val clients: List<ClientInfo>,
         val hostName: String = "",
-        val hostAvatarId: Int = 0
+        val hostAvatarId: Int = 0,
+        val activeSourceId: String = ""
     ) : ControlMessage() {
         override val type: String get() = TYPE_ROOM_STATE
     }
@@ -70,6 +71,19 @@ sealed class ControlMessage {
         val earbudOffsetMs: Int
     ) : ControlMessage() {
         override val type: String get() = TYPE_SET_CLIENT_DELAY
+    }
+
+    data class SetAudioSource(
+        val targetClientId: String
+    ) : ControlMessage() {
+        override val type: String get() = TYPE_SET_AUDIO_SOURCE
+    }
+
+    data class Kick(
+        val clientId: String,
+        val reason: String = "Removed by host"
+    ) : ControlMessage() {
+        override val type: String get() = TYPE_KICK
     }
 
     data class ClientInfo(
@@ -93,6 +107,7 @@ sealed class ControlMessage {
                 append(",\"globalGain\":").append(formatFiniteDouble(globalGain))
                 append(",\"hostName\":").appendJsonString(hostName)
                 append(",\"hostAvatarId\":").append(hostAvatarId)
+                append(",\"activeSourceId\":").appendJsonString(activeSourceId)
                 append(",\"clients\":[")
                 clients.forEachIndexed { index, client ->
                     if (index > 0) append(',')
@@ -109,6 +124,13 @@ sealed class ControlMessage {
             is SetClientDelay -> {
                 append(",\"clientId\":").appendJsonString(clientId)
                 append(",\"earbudOffsetMs\":").append(clampEarbudOffsetMs(earbudOffsetMs))
+            }
+            is SetAudioSource -> {
+                append(",\"targetClientId\":").appendJsonString(targetClientId)
+            }
+            is Kick -> {
+                append(",\"clientId\":").appendJsonString(clientId)
+                append(",\"reason\":").appendJsonString(reason)
             }
         }
         append('}')
@@ -140,6 +162,8 @@ sealed class ControlMessage {
         const val TYPE_LEAVE = "LEAVE"
         const val TYPE_ROOM_STATE = "ROOM_STATE"
         const val TYPE_SET_CLIENT_DELAY = "SET_CLIENT_DELAY"
+        const val TYPE_SET_AUDIO_SOURCE = "SET_AUDIO_SOURCE"
+        const val TYPE_KICK = "KICK"
 
         fun clampEarbudOffsetMs(ms: Int): Int =
             ms.coerceIn(MIN_EARBUD_OFFSET_MS, MAX_EARBUD_OFFSET_MS)
@@ -230,6 +254,7 @@ sealed class ControlMessage {
                     if (!globalGain.isFinite()) return null
                     val hostName = root.optionalString("hostName", "") ?: return null
                     val hostAvatarId = root.optionalInt("hostAvatarId", 0) ?: return null
+                    val activeSourceId = root.optionalString("activeSourceId", "") ?: return null
                     val rawClients = root.array("clients") ?: return null
                     val clients = ArrayList<ClientInfo>(rawClients.size)
                     for (item in rawClients) {
@@ -256,7 +281,8 @@ sealed class ControlMessage {
                         globalGain = globalGain,
                         clients = clients,
                         hostName = hostName,
-                        hostAvatarId = hostAvatarId
+                        hostAvatarId = hostAvatarId,
+                        activeSourceId = activeSourceId
                     )
                 }
                 TYPE_SET_CLIENT_DELAY -> {
@@ -266,6 +292,15 @@ sealed class ControlMessage {
                         clientId = clientId,
                         earbudOffsetMs = clampEarbudOffsetMs(earbudOffsetMs)
                     )
+                }
+                TYPE_SET_AUDIO_SOURCE -> {
+                    val targetClientId = root.optionalString("targetClientId", "") ?: return null
+                    SetAudioSource(targetClientId = targetClientId)
+                }
+                TYPE_KICK -> {
+                    val clientId = root.string("clientId") ?: return null
+                    val reason = root.optionalString("reason", "Removed by host") ?: return null
+                    Kick(clientId = clientId, reason = reason)
                 }
                 else -> null
             }

@@ -52,11 +52,19 @@ class ControlMessageTest {
                     ControlMessage.ClientInfo("c-2", "iPhone 16", 50000, -10, avatarId = 4)
                 ),
                 hostName = "Studio Host",
-                hostAvatarId = 5
+                hostAvatarId = 5,
+                activeSourceId = "c-1"
             ),
             ControlMessage.SetClientDelay(
                 clientId = "c-2",
                 earbudOffsetMs = -150
+            ),
+            ControlMessage.SetAudioSource(
+                targetClientId = "c-1"
+            ),
+            ControlMessage.Kick(
+                clientId = "c-2",
+                reason = "Muted by host"
             )
         )
 
@@ -97,10 +105,17 @@ class ControlMessageTest {
                 globalGain = 0.5,
                 clients = listOf(ControlMessage.ClientInfo("c1", "Pixel", 49154, 10, avatarId = 0)),
                 hostName = "",
-                hostAvatarId = 0
+                hostAvatarId = 0,
+                activeSourceId = ""
             ),
             legacyRoomState
         )
+
+        val defaultSource = ControlMessage.decodeJson("""{"type":"SET_AUDIO_SOURCE"}""")
+        assertEquals(ControlMessage.SetAudioSource(targetClientId = ""), defaultSource)
+
+        val defaultKick = ControlMessage.decodeJson("""{"type":"KICK","clientId":"c1"}""")
+        assertEquals(ControlMessage.Kick(clientId = "c1", reason = "Removed by host"), defaultKick)
     }
 
     @Test
@@ -111,6 +126,7 @@ class ControlMessageTest {
         assertEquals(0, member.avatarId)
         assertEquals(false, member.isHost)
         assertEquals(0, member.earbudOffsetMs)
+        assertEquals(false, member.isDj)
     }
 
     @Test

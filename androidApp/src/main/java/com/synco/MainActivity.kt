@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
         HOST,
         LISTENER,
         SCAN_QR,
+        DJ_CAPTURE,
     }
 
     private var pendingAction = PendingAction.NONE
@@ -113,6 +114,9 @@ class MainActivity : ComponentActivity() {
     private var profileName by mutableStateOf("Synco User")
     private var profileAvatarId by mutableIntStateOf(0)
     private var roomMembers by mutableStateOf<List<RoomMember>>(emptyList())
+    private var djInvited by mutableStateOf(false)
+    private var djInviteDismissed by mutableStateOf(false)
+    private var isDjSharing by mutableStateOf(false)
     private var discoveredRoomsMap by mutableStateOf<Map<String, NsdDiscovery.DiscoveredRoom>>(emptyMap())
     private var availableUpdate by mutableStateOf<AppUpdater.UpdateInfo?>(null)
     private var updateDownloading by mutableStateOf(false)
@@ -172,6 +176,19 @@ class MainActivity : ComponentActivity() {
                     ).show()
                 }
             }
+            PendingAction.DJ_CAPTURE -> {
+                val recordAudioGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+                    hasPermission(Manifest.permission.RECORD_AUDIO)
+                if (recordAudioGranted) {
+                    launchDjMediaProjectionConsent()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Microphone permission is required to share audio as DJ",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
             PendingAction.NONE -> Unit
         }
     }
@@ -203,6 +220,26 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(
                 this,
                 "Audio capture permission cancelled",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    private val djMediaProjectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            val intent = Intent(this, ListenerAudioService::class.java).apply {
+                action = ListenerAudioService.ACTION_START_DJ_CAPTURE
+                putExtra(ListenerAudioService.EXTRA_MEDIA_PROJECTION_RESULT_CODE, result.resultCode)
+                putExtra(ListenerAudioService.EXTRA_MEDIA_PROJECTION_DATA, data)
+            }
+            runCatching { startService(intent) }
+        } else {
+            Toast.makeText(
+                this,
+                "DJ audio capture permission cancelled",
                 Toast.LENGTH_SHORT,
             ).show()
         }
@@ -257,6 +294,19 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             ListenerAudioService.pauseReason.collect { reason ->
                 pauseReason = reason
+            }
+        }
+        lifecycleScope.launch {
+            ListenerAudioService.djInvited.collect { invited ->
+                djInvited = invited
+                if (!invited) {
+                    djInviteDismissed = false
+                }
+            }
+        }
+        lifecycleScope.launch {
+            ListenerAudioService.isDjSharing.collect { sharing ->
+                isDjSharing = sharing
             }
         }
 
@@ -327,6 +377,14 @@ class MainActivity : ComponentActivity() {
                             onPauseOnDisconnectChange = { onPauseOnDisconnectChanged(it) },
                             pauseReason = pauseReason,
                             onResumeAudio = { onResumeAudioTapped() },
+                            isHostAdmin = sessionState.isHosting,
+                            onSetDj = { memberId -> onSetDjTapped(memberId) },
+                            onKickMember = { memberId -> onKickMemberTapped(memberId) },
+                            djInvited = djInvited && !djInviteDismissed,
+                            isDjSharing = isDjSharing,
+                            onAcceptDj = { onAcceptDjTapped() },
+                            onDeclineDj = { onDeclineDjTapped() },
+                            onStopDjSharing = { onStopDjSharingTapped() },
                         )
                     }
 
@@ -740,6 +798,58 @@ class MainActivity : ComponentActivity() {
             action = ListenerAudioService.ACTION_RESUME_AUDIO
         }
         runCatching { startService(intent) }
+    }
+
+    private fun onSetDjTapped(targetClientId: String) {
+        if (!sessionState.isHosting) return
+        val intent = Intent(this, HostAudioService::class.java).apply {
+            action = HostAudioService.ACTION_SET_DJ
+            putExtra(HostAudioService.EXTRA_TARGET_CLIENT_ID, targetClientId)
+        }
+        runCatching { startService(intent) }
+    }
+
+    private fun onKickMemberTapped(targetClientId: String) {
+        if (!sessionState.isHosting) return
+        val intent = Intent(this, HostAudioService::class.java).apply {
+            action = HostAudioService.ACTION_KICK_CLIENT
+            putExtra(HostAudioService.EXTRA_TARGET_CLIENT_ID, targetClientId)
+        }
+        runCatching { startService(intent) }
+    }
+
+    private fun onAcceptDjTapped() {
+        if (!sessionState.isListenerActive) return
+        if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            launchDjMediaProjectionConsent()
+        } else {
+            pendingAction = PendingAction.DJ_CAPTURE
+            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+        }
+    }
+
+    private fun onDeclineDjTapped() {
+        djInviteDismissed = true
+        if (isDjSharing) {
+            onStopDjSharingTapped()
+        }
+    }
+
+    private fun onStopDjSharingTapped() {
+        val intent = Intent(this, ListenerAudioService::class.java).apply {
+            action = ListenerAudioService.ACTION_STOP_DJ_CAPTURE
+        }
+        runCatching { startService(intent) }
+    }
+
+    private fun launchDjMediaProjectionConsent() {
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        } else {
+            manager.createScreenCaptureIntent()
+        }
+        djMediaProjectionLauncher.launch(captureIntent)
     }
 
     private fun currentRoomName(): String =
