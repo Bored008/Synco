@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/design/synco-logo.svg" alt="Synco logo" width="76" />
+
 # Synco
 
 **One phone plays. Every paired earbud stays in sync.**
@@ -16,7 +18,17 @@ Stream low-latency stereo audio from one host phone to multiple listener phones 
 
 ---
 
-## ✨ What it does
+## Screenshots
+
+UI screens designed in Stitch using [docs/design/DESIGN.md](docs/design/DESIGN.md) and the transparent vector emblem [docs/design/synco-logo.svg](docs/design/synco-logo.svg). The current Compose dashboard in `shared/src/commonMain/kotlin/com/synco/ui/` implements the logo header, separate Host and Join cards, collapsible manual `synco://` input, earbud latency trim card, and `HOME` / `HOST` / `JOIN` bottom bar. The QR pass and ephemeral hotspot screens are the v2 design target documented in [docs/design/qr-ephemeral-hotspot-note.md](docs/design/qr-ephemeral-hotspot-note.md).
+
+| Dashboard | Host Room & QR Pass (v2) | Join Room & QR Scan (v2) |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/dashboard.png" alt="Synco dashboard screen" width="240" /> | <img src="docs/screenshots/host-qr.png" alt="Synco host room QR pass screen" width="240" /> | <img src="docs/screenshots/join-scan.png" alt="Synco join room QR scanner screen" width="240" /> |
+
+---
+
+## What it does
 
 - **1-to-N synced playback** over local Wi-Fi or a phone hotspot (no internet needed).
 - **Tight clock alignment** with 8-probe UDP bursts feeding a double-precision **2D Kalman filter** (`offset` + `drift`).
@@ -129,15 +141,15 @@ Port defaults to `49152` when omitted. Supports IPv4, hostnames, and bracketed I
 2. **Start the host.** Open Synco on the host phone, tap **Host Room**, allow microphone/notification permissions, and approve the Android audio capture prompt.
 3. **Note the room link.** Synco advertises `_synco._tcp.` over mDNS and displays a `synco://` fallback link on the host screen.
 4. **Join from listener phones.** Open Synco on each listener phone:
-   - Tap the discovered room in the list, **or**
-   - Paste the host IP or `synco://...` link into the top input box, then tap **Join Room**.
+   - Tap the discovered room in the **Join a Room** card, **or**
+   - Expand **Enter host IP or synco:// link** inside the **Join a Room** card (also expanded by default on the **Join** tab), paste the host IP or `synco://...` link, then tap **Join Room**.
 5. **Play audio and tune earbuds.** Start music or a video on the host phone. Playback starts once each listener's Kalman filter converges. If one pair of Bluetooth earbuds lags behind another, adjust its **Earbud Latency Trim** slider (`-50 ms`, `Reset`, `+50 ms`, or drag `-500..+500 ms`).
 
 ---
 
 ## 🛠️ Build and test
 
-**Requirements:** JDK `17`, Gradle `8.11.1`, Android SDK Platform `35`, NDK (side by side), and CMake `3.22.1`.
+**Requirements:** JDK `17`, Gradle `8.13`, Android SDK Platform `35`, NDK (side by side), and CMake `3.22.1`.
 
 ```bash
 # Run shared KMP unit tests (20 tests, pure Kotlin)
@@ -158,7 +170,7 @@ Synco/
 ├── shared/                      # KMP + Compose Multiplatform (Android & iOS)
 │   ├── src/commonMain/kotlin/com/synco/
 │   │   ├── protocol/            # WireProtocol, ControlMessage, KalmanClockSync, RoomLink
-│   │   └── ui/                  # SyncoScreen (Material 3)
+│   │   └── ui/                  # SyncoScreen, SyncoTheme, SyncoLogo (Compose)
 │   ├── src/commonTest/kotlin/   # 20 unit tests (zero platform dependencies)
 │   └── src/iosMain/kotlin/      # MainViewController bridge for SwiftUI
 ├── androidApp/                  # Android app, services, discovery, capture
@@ -169,7 +181,10 @@ Synco/
 │   │   └── service/             # HostAudioService, ListenerAudioService
 │   └── src/main/cpp/            # CMake + Oboe 1.9.3 + libopus v1.5.2 + SPSC + resampler + JNI
 ├── iosApp/                      # SwiftUI wrapper hosting SyncoShared (needs macOS + Xcode)
-├── docs/architecture.md
+├── docs/
+│   ├── architecture.md
+│   ├── design/                  # DESIGN.md, synco-logo.svg, qr-ephemeral-hotspot-note.md
+│   └── screenshots/             # dashboard.png, host-qr.png, join-scan.png
 └── .github/workflows/ci.yml
 ```
 
@@ -183,14 +198,15 @@ Synco/
 | Room does not appear in list | Hotspot or router blocks mDNS multicast | Paste the host IP or `synco://` link manually and tap **Join Room**. |
 | One earbud pair sounds late | Bluetooth codec latency differs (SBC vs aptX/LDAC) | Adjust that listener's **Earbud Latency Trim** slider. |
 | Windows CMake fails deleting `_deps` | Read-only `.git` packfile in `FetchContent` cache | Clear read-only attributes on `androidApp\.cxx\...\_deps` and rebuild. |
-| `DefaultArtifactPublicationSet` error | Android Studio picked Gradle 9 instead of 8.11.1 | Sync with `gradle/wrapper/gradle-wrapper.properties` pinned to `8.11.1`. |
+| `DefaultArtifactPublicationSet` error | Android Studio picked Gradle 9 instead of 8.13 | Sync with `gradle/wrapper/gradle-wrapper.properties` pinned to `8.13`. |
 
 ---
 
 ## 🧭 Status and roadmap
 
-- ✅ **Android v1:** Built, verified running on `emulator-5554` with `Oboe + Opus` loaded, 20/20 shared unit tests passing, CI green workflow configured.
-- 🔜 **Live 2-phone tuning:** Measure real inter-device skew and tune the `80 ms` playout buffer across Bluetooth earbuds.
-- 🔜 **Visual QR flow:** Render the `synco://` link as a QR code on the host and scan from listeners.
-- 🔜 **Windows sender (v2):** Rust/`cpal` WASAPI loopback sender compatible with the same wire protocol.
-- 🔜 **iOS audio backend (v2):** Native `AVAudioEngine` playback in `iosApp/` (requires macOS + Xcode for `.ipa` builds).
+- **Android v1:** Built with `Oboe + Opus`, 20/20 shared unit tests passing, CI workflow configured on Gradle `8.13` / AGP `8.13.2`.
+- **Dashboard redesign:** Applied `SyncoTheme`, transparent 8-fold `SyncoLogo`, separate Host and Join cards, collapsible manual `synco://` input, and `HOME` / `HOST` / `JOIN` bottom bar.
+- **Next — Live 2-phone tuning:** Measure real inter-device skew and tune the `80 ms` playout buffer across Bluetooth earbuds.
+- **Next — QR + Ephemeral Hotspot (v2):** Implement `WifiManager.startLocalOnlyHotspot()` + `WifiNetworkSpecifier` pairing per [docs/design/qr-ephemeral-hotspot-note.md](docs/design/qr-ephemeral-hotspot-note.md).
+- **Next — Windows sender (v2):** Rust/`cpal` WASAPI loopback sender compatible with the same wire protocol.
+- **Next — iOS audio backend (v2):** Native `AVAudioEngine` playback in `iosApp/` (requires macOS + Xcode for `.ipa` builds).
