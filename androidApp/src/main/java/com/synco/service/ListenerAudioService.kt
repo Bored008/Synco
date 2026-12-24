@@ -8,7 +8,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -50,6 +55,11 @@ class ListenerAudioService : Service() {
     private var controlClient: TcpControlClient? = null
     @Volatile
     private var audioTransport: UdpAudioTransport? = null
+    @Volatile
+    private var hotspotCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var boundNetwork: Network? = null
+    private val callbackLock = Any()
 
     private var controlThread: Thread? = null
     private var syncThread: Thread? = null
@@ -94,10 +104,22 @@ class ListenerAudioService : Service() {
                         intent.getIntExtra(EXTRA_OFFSET_MS, earbudOffsetMs)
                     )
                 }
+                val hotspotSsid = intent.getStringExtra(EXTRA_HOTSPOT_SSID)?.trim().orEmpty()
+                val hotspotPassphrase = intent.getStringExtra(EXTRA_HOTSPOT_PASSPHRASE).orEmpty()
+                val hotspotSecurity = intent.getStringExtra(EXTRA_HOTSPOT_SECURITY).orEmpty()
                 startForegroundWithNotification("Connecting to $hostIp")
                 acquireLocks()
                 registerBecomingNoisyIfNeeded()
-                startSession(hostIp)
+                if (hotspotSsid.isNotBlank()) {
+                    requestHotspotAndStart(
+                        hostIp = hostIp,
+                        ssid = hotspotSsid,
+                        passphrase = hotspotPassphrase,
+                        security = hotspotSecurity,
+                    )
+                } else {
+                    startSession(hostIp, network = null)
+                }
                 return START_NOT_STICKY
             }
             else -> return START_NOT_STICKY
@@ -109,7 +131,12 @@ class ListenerAudioService : Service() {
     }
 
     override fun onDestroy() {
-        stopSession()
+        if (running.get() || hotspotCallback != null || audioTransport != null || controlClient != null) {
+            stopSession()
+        } else {
+            unregisterHotspotCallback()
+            stopNativeEngine()
+        }
         if (becomingNoisyRegistered) {
             runCatching { unregisterReceiver(becomingNoisyReceiver) }
             becomingNoisyRegistered = false
@@ -143,8 +170,110 @@ class ListenerAudioService : Service() {
         }
     }
 
-    private fun startSession(hostIp: String) {
+    private fun requestHotspotAndStart(
+        hostIp: String,
+        ssid: String,
+        passphrase: String,
+        security: String,
+    ) {
         stopSession()
+        _state.value = SessionState.Connecting("hotspot: $ssid")
+
+        val cm = getSystemService(ConnectivityManager::class.java)
+        if (cm == null) {
+            _state.value = SessionState.Error("Temporary hotspot connection cancelled or unavailable")
+            stopSelf()
+            return
+        }
+
+        val specifierBuilder = WifiNetworkSpecifier.Builder().setSsid(ssid)
+        if (passphrase.isNotBlank()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                security.equals("WPA3", ignoreCase = true)
+            ) {
+                specifierBuilder.setWpa3Passphrase(passphrase)
+            } else {
+                specifierBuilder.setWpa2Passphrase(passphrase)
+            }
+        }
+
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .setNetworkSpecifier(specifierBuilder.build())
+            .build()
+
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val isActiveCallback = synchronized(callbackLock) {
+                    hotspotCallback === this
+                }
+                if (!isActiveCallback) return
+                boundNetwork = network
+                startSession(hostIp = hostIp, network = network, keepHotspotCallback = true)
+            }
+
+            override fun onUnavailable() {
+                val wasActive = synchronized(callbackLock) {
+                    if (hotspotCallback === this) {
+                        hotspotCallback = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!wasActive) return
+                _state.value = SessionState.Error("Temporary hotspot connection cancelled or unavailable")
+                stopSession(preserveError = true)
+                stopSelf()
+            }
+
+            override fun onLost(network: Network) {
+                if (boundNetwork == network && running.get()) {
+                    Log.w(TAG, "Temporary hotspot network lost")
+                }
+            }
+        }
+
+        synchronized(callbackLock) {
+            hotspotCallback = callback
+        }
+        try {
+            cm.requestNetwork(request, callback)
+        } catch (e: SecurityException) {
+            Log.e(TAG, "Missing permission for WifiNetworkSpecifier request", e)
+            synchronized(callbackLock) {
+                if (hotspotCallback === callback) {
+                    hotspotCallback = null
+                }
+            }
+            _state.value = SessionState.Error("Temporary hotspot connection cancelled or unavailable")
+            stopSelf()
+        }
+    }
+
+    private fun unregisterHotspotCallback() {
+        val cb = synchronized(callbackLock) {
+            val current = hotspotCallback
+            hotspotCallback = null
+            boundNetwork = null
+            current
+        }
+        if (cb != null) {
+            runCatching {
+                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+            }.onFailure {
+                Log.w(TAG, "Failed to unregister hotspot NetworkCallback", it)
+            }
+        }
+    }
+
+    private fun startSession(
+        hostIp: String,
+        network: Network? = null,
+        keepHotspotCallback: Boolean = false,
+    ) {
+        stopSession(keepHotspotCallback = keepHotspotCallback)
 
         mutedByNoisy.set(false)
         loggedOpusUnavailable.set(false)
@@ -169,7 +298,7 @@ class ListenerAudioService : Service() {
         }
 
         val transport = try {
-            UdpAudioTransport(0)
+            UdpAudioTransport(0, network = network)
         } catch (e: IOException) {
             Log.e(TAG, "Failed to bind UDP audio transport", e)
             stopNativeEngine()
@@ -180,9 +309,9 @@ class ListenerAudioService : Service() {
         running.set(true)
         _state.value = SessionState.Connecting(hostIp)
 
-        val syncClient = UdpSyncClient(hostIp, WireProtocol.SYNC_PORT)
+        val syncClient = UdpSyncClient(hostIp, WireProtocol.SYNC_PORT, network = network)
 
-        controlThread = Thread({ runControlLoop(hostIp, transport.localPort) }, "Synco-ListenerControl").apply {
+        controlThread = Thread({ runControlLoop(hostIp, transport.localPort, network) }, "Synco-ListenerControl").apply {
             start()
         }
         syncThread = Thread({ runSyncLoop(syncClient) }, "Synco-ListenerSync").apply {
@@ -193,8 +322,15 @@ class ListenerAudioService : Service() {
         }
     }
 
-    private fun stopSession() {
+    private fun stopSession(
+        keepHotspotCallback: Boolean = false,
+        preserveError: Boolean = false,
+    ) {
         running.set(false)
+
+        if (!keepHotspotCallback) {
+            unregisterHotspotCallback()
+        }
 
         val client = controlClient
         controlClient = null
@@ -236,7 +372,9 @@ class ListenerAudioService : Service() {
         }
 
         stopNativeEngine()
-        _state.value = SessionState.Idle
+        if (!preserveError || _state.value !is SessionState.Error) {
+            _state.value = SessionState.Idle
+        }
     }
 
     private fun stopNativeEngine() {
@@ -246,10 +384,10 @@ class ListenerAudioService : Service() {
         }
     }
 
-    private fun runControlLoop(hostIp: String, localAudioPort: Int) {
+    private fun runControlLoop(hostIp: String, localAudioPort: Int, network: Network?) {
         var backoffMs = RECONNECT_INITIAL_MS
         while (running.get()) {
-            val client = TcpControlClient(hostIp, WireProtocol.CONTROL_PORT)
+            val client = TcpControlClient(hostIp, WireProtocol.CONTROL_PORT, network = network)
             controlClient = client
             try {
                 client.connect()
@@ -484,6 +622,9 @@ class ListenerAudioService : Service() {
         const val ACTION_SET_EARBUD_OFFSET = "com.synco.action.SET_EARBUD_OFFSET"
         const val EXTRA_HOST_IP = "com.synco.extra.HOST_IP"
         const val EXTRA_OFFSET_MS = "com.synco.extra.OFFSET_MS"
+        const val EXTRA_HOTSPOT_SSID = "com.synco.extra.HOTSPOT_SSID"
+        const val EXTRA_HOTSPOT_PASSPHRASE = "com.synco.extra.HOTSPOT_PASSPHRASE"
+        const val EXTRA_HOTSPOT_SECURITY = "com.synco.extra.HOTSPOT_SECURITY"
 
         private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
         val state: StateFlow<SessionState> = _state.asStateFlow()

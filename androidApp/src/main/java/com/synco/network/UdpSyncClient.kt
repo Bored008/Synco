@@ -1,5 +1,7 @@
 package com.synco.network
 
+import android.net.Network
+import android.util.Log
 import com.synco.protocol.KalmanClockSync
 import com.synco.protocol.WireProtocol
 import java.net.DatagramPacket
@@ -12,7 +14,8 @@ class UdpSyncClient(
     private val host: String,
     private val port: Int = WireProtocol.SYNC_PORT,
     private val probeCount: Int = DEFAULT_PROBE_COUNT,
-    private val soTimeoutMs: Int = DEFAULT_SO_TIMEOUT_MS
+    private val soTimeoutMs: Int = DEFAULT_SO_TIMEOUT_MS,
+    private val network: Network? = null,
 ) {
     private val seqCounter = AtomicInteger(0)
 
@@ -33,6 +36,10 @@ class UdpSyncClient(
 
         val socket = DatagramSocket()
         try {
+            network?.let { net ->
+                runCatching { net.bindSocket(socket) }
+                    .onFailure { Log.w(TAG, "Failed to bind UDP sync socket to network", it) }
+            }
             socket.soTimeout = soTimeoutMs
 
             repeat(probeCount) {
@@ -71,6 +78,7 @@ class UdpSyncClient(
     private fun nowUs(): Long = System.nanoTime() / 1_000L
 
     companion object {
+        private const val TAG = "UdpSyncClient"
         const val DEFAULT_PROBE_COUNT = 8
         const val DEFAULT_SO_TIMEOUT_MS = 200
     }

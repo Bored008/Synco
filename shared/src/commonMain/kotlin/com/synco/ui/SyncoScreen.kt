@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -78,6 +79,13 @@ fun SyncoScreen(
     onStopListener: () -> Unit = {},
     hostIpText: String = "",
     onHostIpChange: (String) -> Unit = {},
+    useEphemeralHotspot: Boolean = false,
+    onUseEphemeralHotspotChange: (Boolean) -> Unit = {},
+    ephemeralHotspotStatus: String? = null,
+    hostQrContent: (@Composable () -> Unit)? = null,
+    lastRoomLabel: String? = null,
+    onRejoinLastRoom: () -> Unit = {},
+    onScanQr: () -> Unit = {},
 ) {
     var earbudOffsetMs by remember { mutableFloatStateOf(0f) }
     var selectedTab by remember { mutableStateOf(DashboardTab.HOME) }
@@ -118,6 +126,10 @@ fun SyncoScreen(
                 HostRoomCard(
                     isHosting = isHosting,
                     roomLink = roomLink,
+                    useEphemeralHotspot = useEphemeralHotspot,
+                    onUseEphemeralHotspotChange = onUseEphemeralHotspotChange,
+                    ephemeralHotspotStatus = ephemeralHotspotStatus,
+                    hostQrContent = hostQrContent,
                     onStartHost = onStartHost,
                     onStopHost = onStopHost,
                 )
@@ -135,6 +147,9 @@ fun SyncoScreen(
                     onSelectRoom = onSelectRoom,
                     onStartListener = onStartListener,
                     onStopListener = onStopListener,
+                    lastRoomLabel = lastRoomLabel,
+                    onRejoinLastRoom = onRejoinLastRoom,
+                    onScanQr = onScanQr,
                 )
             }
 
@@ -216,6 +231,10 @@ private fun DashboardHeader(
 private fun HostRoomCard(
     isHosting: Boolean,
     roomLink: String?,
+    useEphemeralHotspot: Boolean,
+    onUseEphemeralHotspotChange: (Boolean) -> Unit,
+    ephemeralHotspotStatus: String?,
+    hostQrContent: (@Composable () -> Unit)?,
     onStartHost: () -> Unit,
     onStopHost: () -> Unit,
 ) {
@@ -265,11 +284,59 @@ private fun HostRoomCard(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (!isHosting) {
+                    HostModeToggle(
+                        useEphemeralHotspot = useEphemeralHotspot,
+                        onSelect = onUseEphemeralHotspotChange,
+                    )
+                }
+
                 Text(
-                    text = "Stream synced audio to nearby phones. Private ephemeral link when active.",
+                    text = if (useEphemeralHotspot) {
+                        "Creates private temporary hotspot & QR; closes when room ends"
+                    } else {
+                        "One-tap join on same Wi-Fi/hotspot"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = SyncoPalette.MutedInk,
                 )
+
+                if (!ephemeralHotspotStatus.isNullOrBlank()) {
+                    Surface(
+                        shape = SyncoShapes.Pill,
+                        color = SyncoPalette.StickerYellow,
+                        border = SyncoPalette.InkBorder,
+                    ) {
+                        Text(
+                            text = ephemeralHotspotStatus,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SyncoPalette.Ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
+                if (isHosting && hostQrContent != null) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = SyncoShapes.InnerTile,
+                            color = SyncoPalette.PureWhite,
+                            border = SyncoPalette.InkBorder,
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                hostQrContent()
+                            }
+                        }
+                    }
+                }
 
                 if (!roomLink.isNullOrBlank()) {
                     Surface(
@@ -320,6 +387,68 @@ private fun HostRoomCard(
 }
 
 @Composable
+private fun HostModeToggle(
+    useEphemeralHotspot: Boolean,
+    onSelect: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(SyncoShapes.Pill)
+            .background(SyncoPalette.SurfaceSubtle)
+            .border(SyncoPalette.InkBorder, SyncoShapes.Pill)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        HostModePill(
+            label = "Current Wi-Fi",
+            selected = !useEphemeralHotspot,
+            onClick = { onSelect(false) },
+            modifier = Modifier.weight(1f),
+        )
+        HostModePill(
+            label = "Temp Hotspot",
+            selected = useEphemeralHotspot,
+            onClick = { onSelect(true) },
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun HostModePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .clip(SyncoShapes.Pill)
+            .background(if (selected) SyncoPalette.StickerYellow else Color.Transparent)
+            .then(
+                if (selected) {
+                    Modifier.border(SyncoPalette.InkBorder, SyncoShapes.Pill)
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = SyncoPalette.Ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
 private fun JoinRoomCard(
     isListenerActive: Boolean,
     discoveredRooms: List<String>,
@@ -331,6 +460,9 @@ private fun JoinRoomCard(
     onSelectRoom: (String) -> Unit,
     onStartListener: () -> Unit,
     onStopListener: () -> Unit,
+    lastRoomLabel: String?,
+    onRejoinLastRoom: () -> Unit,
+    onScanQr: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -378,6 +510,46 @@ private fun JoinRoomCard(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Button(
+                    onClick = onScanQr,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = SyncoShapes.Pill,
+                    border = SyncoPalette.InkBorder,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SyncoPalette.HostCobalt,
+                        contentColor = SyncoPalette.PureWhite,
+                    ),
+                ) {
+                    Text(
+                        text = "Scan Room QR",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+
+                if (!isListenerActive && !lastRoomLabel.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = onRejoinLastRoom,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = SyncoShapes.Pill,
+                        border = SyncoPalette.InkBorder,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = SyncoPalette.JoinLavender,
+                            contentColor = SyncoPalette.Ink,
+                        ),
+                    ) {
+                        Text(
+                            text = "Rejoin: $lastRoomLabel",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = if (discoveredRooms.isEmpty()) {

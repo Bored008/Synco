@@ -3,7 +3,9 @@ package com.synco.protocol
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class RoomLinkTest {
 
@@ -84,5 +86,53 @@ class RoomLinkTest {
         assertFailsWith<IllegalArgumentException> { RoomLink(host = "   ", port = 49152).encode() }
         assertFailsWith<IllegalArgumentException> { RoomLink(host = "192.168.1.1", port = 0).encode() }
         assertFailsWith<IllegalArgumentException> { RoomLink(host = "192.168.1.1", port = 70000).encode() }
+    }
+
+    @Test
+    fun plainLinkRoundTripOmitsHotspotParams() {
+        val link = RoomLink(host = "192.168.1.42", port = 49152, pin = "1234", name = "Living Room")
+        assertFalse(link.hasEphemeralHotspot)
+        val encoded = link.encode()
+        assertEquals("synco://192.168.1.42:49152?pin=1234&name=Living%20Room", encoded)
+        val parsed = RoomLink.parse(encoded)
+        assertEquals(link, parsed)
+        assertFalse(parsed!!.hasEphemeralHotspot)
+    }
+
+    @Test
+    fun extendedHotspotLinkRoundTripWithSpecialCharacters() {
+        val link = RoomLink(
+            host = "192.168.43.1",
+            port = 49152,
+            pin = "4242",
+            name = "Desk Hub",
+            ssid = "Synco Net + A&B=50%",
+            passphrase = "p@ss word+1&2=3%4",
+            security = "WPA2/WPA3+PSK&Test=100%"
+        )
+        assertTrue(link.hasEphemeralHotspot)
+        val encoded = link.encode()
+        val parsed = RoomLink.parse(encoded)
+        assertEquals(link, parsed)
+        assertTrue(parsed!!.hasEphemeralHotspot)
+    }
+
+    @Test
+    fun parseIgnoresUnknownExtraQueryParams() {
+        val parsed = RoomLink.parse(
+            "synco://192.168.43.1:49152?pin=99&ssid=MyAP&pw=secret&sec=WPA2&foo=bar&flag"
+        )
+        assertEquals(
+            RoomLink(
+                host = "192.168.43.1",
+                port = 49152,
+                pin = "99",
+                ssid = "MyAP",
+                passphrase = "secret",
+                security = "WPA2"
+            ),
+            parsed
+        )
+        assertTrue(parsed!!.hasEphemeralHotspot)
     }
 }

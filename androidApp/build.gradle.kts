@@ -97,4 +97,6 @@ dependencies {
     implementation(compose.material3)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.google.oboe)
+    implementation(libs.zxing.core)
+    implementation(libs.zxing.android.embedded)
 }

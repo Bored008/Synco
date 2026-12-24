@@ -1,5 +1,7 @@
 package com.synco.network
 
+import android.net.Network
+import android.util.Log
 import com.synco.protocol.WireProtocol
 import java.io.Closeable
 import java.net.DatagramPacket
@@ -7,7 +9,8 @@ import java.net.DatagramSocket
 import java.net.InetSocketAddress
 
 class UdpAudioTransport(
-    port: Int = 0
+    port: Int = 0,
+    private val network: Network? = null,
 ) : Closeable {
 
     data class AudioPacket(
@@ -22,6 +25,10 @@ class UdpAudioTransport(
     private val socket = DatagramSocket(null).also { s ->
         try {
             s.reuseAddress = true
+            network?.let { net ->
+                runCatching { net.bindSocket(s) }
+                    .onFailure { Log.w(TAG, "Failed to bind UDP audio socket to network", it) }
+            }
             s.bind(InetSocketAddress(port))
         } catch (e: Throwable) {
             s.close()
@@ -90,5 +97,9 @@ class UdpAudioTransport(
 
     override fun close() {
         socket.close()
+    }
+
+    companion object {
+        private const val TAG = "UdpAudioTransport"
     }
 }

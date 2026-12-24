@@ -1,5 +1,7 @@
 package com.synco.network
 
+import android.net.Network
+import android.util.Log
 import com.synco.protocol.WireProtocol
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -13,7 +15,8 @@ import java.net.Socket
 class TcpControlClient(
     private val host: String,
     private val port: Int = WireProtocol.CONTROL_PORT,
-    private val maxFrameBytes: Int = TcpFrameCodec.DEFAULT_MAX_FRAME_BYTES
+    private val maxFrameBytes: Int = TcpFrameCodec.DEFAULT_MAX_FRAME_BYTES,
+    private val network: Network? = null,
 ) : Closeable {
 
     private val writeLock = Any()
@@ -31,6 +34,10 @@ class TcpControlClient(
         close()
         val s = Socket()
         try {
+            network?.let { net ->
+                runCatching { net.bindSocket(s) }
+                    .onFailure { Log.w(TAG, "Failed to bind TCP socket to network", it) }
+            }
             s.setPerformancePreferences(0, 2, 0)
             s.tcpNoDelay = true
             s.connect(InetSocketAddress(host, port), connectTimeoutMs)
@@ -71,6 +78,7 @@ class TcpControlClient(
     }
 
     companion object {
+        private const val TAG = "TcpControlClient"
         const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000
     }
 }

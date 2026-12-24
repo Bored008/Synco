@@ -17,15 +17,23 @@ import androidx.core.app.NotificationCompat
 import com.synco.SyncoApp
 import com.synco.audio.NativeAudioBridge
 import com.synco.capture.AudioCaptureSource
+import com.synco.network.EphemeralHotspotManager
+import com.synco.network.EphemeralHotspotState
 import com.synco.network.TcpControlServer
 import com.synco.network.UdpAudioTransport
 import com.synco.network.UdpSyncResponder
 import com.synco.protocol.ControlMessage
 import com.synco.protocol.SessionState
 import com.synco.protocol.WireProtocol
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.util.UUID
@@ -54,6 +62,9 @@ class HostAudioService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var serviceScope: CoroutineScope? = null
+    private var hotspotObserverJob: Job? = null
+    private var hotspotManager: EphemeralHotspotManager? = null
 
     @Volatile
     private var tcpServer: TcpControlServer? = null
@@ -93,6 +104,7 @@ class HostAudioService : Service() {
         ) ?: Activity.RESULT_CANCELED
         val projectionData = intent?.extractProjectionData()
         val hasProjection = projectionResultCode == Activity.RESULT_OK && projectionData != null
+        val enableHotspot = intent?.getBooleanExtra(EXTRA_ENABLE_EPHEMERAL_HOTSPOT, false) == true
 
         if (!startForegroundNotification(hasProjection)) {
             stop()
@@ -101,6 +113,10 @@ class HostAudioService : Service() {
         }
         acquireLocks()
         startServersIfNeeded()
+
+        if (serversStarted.get() && enableHotspot) {
+            startEphemeralHotspotIfNeeded()
+        }
 
         if (serversStarted.get() && hasProjection && captureSource == null) {
             startCapture(projectionResultCode, projectionData!!)
@@ -451,8 +467,45 @@ class HostAudioService : Service() {
         }
     }
 
+    private fun startEphemeralHotspotIfNeeded() {
+        val manager = synchronized(stateLock) {
+            hotspotManager ?: EphemeralHotspotManager(applicationContext).also { created ->
+                hotspotManager = created
+                val scope = serviceScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default).also {
+                    serviceScope = it
+                }
+                hotspotObserverJob?.cancel()
+                hotspotObserverJob = scope.launch {
+                    created.state.collect { state ->
+                        _ephemeralHotspotState.value = state
+                    }
+                }
+            }
+        }
+        manager.start()
+    }
+
+    private fun stopEphemeralHotspot() {
+        val manager: EphemeralHotspotManager?
+        val job: Job?
+        val scope: CoroutineScope?
+        synchronized(stateLock) {
+            manager = hotspotManager
+            hotspotManager = null
+            job = hotspotObserverJob
+            hotspotObserverJob = null
+            scope = serviceScope
+            serviceScope = null
+        }
+        job?.cancel()
+        manager?.stop()
+        scope?.cancel()
+        _ephemeralHotspotState.value = EphemeralHotspotState.Inactive
+    }
+
     private fun stop() {
         serversStarted.set(false)
+        stopEphemeralHotspot()
         stopCapture()
 
         val server: TcpControlServer?
@@ -570,8 +623,12 @@ class HostAudioService : Service() {
         const val ACTION_STOP = "com.synco.service.host.ACTION_STOP"
         const val EXTRA_MEDIA_PROJECTION_RESULT_CODE = "com.synco.extra.MEDIA_PROJECTION_RESULT_CODE"
         const val EXTRA_MEDIA_PROJECTION_DATA = "com.synco.extra.MEDIA_PROJECTION_DATA"
+        const val EXTRA_ENABLE_EPHEMERAL_HOTSPOT = "com.synco.extra.ENABLE_EPHEMERAL_HOTSPOT"
 
         private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
         val state: StateFlow<SessionState> = _state.asStateFlow()
+
+        private val _ephemeralHotspotState = MutableStateFlow<EphemeralHotspotState>(EphemeralHotspotState.Inactive)
+        val ephemeralHotspotState: StateFlow<EphemeralHotspotState> = _ephemeralHotspotState.asStateFlow()
     }
 }

@@ -2,6 +2,7 @@ package com.synco
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionConfig
@@ -12,11 +13,13 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
@@ -27,13 +30,19 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import com.synco.audio.NativeAudioBridge
+import com.synco.network.EphemeralHotspotState
 import com.synco.network.NsdDiscovery
+import com.synco.network.QrCodeGenerator
 import com.synco.protocol.ControlMessage
 import com.synco.protocol.RoomLink
 import com.synco.protocol.SessionState
@@ -51,17 +60,31 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 
 class MainActivity : ComponentActivity() {
+    private companion object {
+        const val PREFS_NAME = "synco_prefs"
+        const val KEY_LAST_HOST = "last_room_host"
+        const val KEY_LAST_NAME = "last_room_name"
+        const val KEY_LAST_SSID = "last_room_ssid"
+        const val KEY_LAST_PASSPHRASE = "last_room_passphrase"
+        const val KEY_LAST_SECURITY = "last_room_security"
+    }
+
     private enum class PendingAction {
         NONE,
         HOST,
         LISTENER,
+        SCAN_QR,
     }
 
     private var pendingAction = PendingAction.NONE
+    private var pendingListenerTarget: RoomLink? = null
     private var currentEarbudOffsetMs = 0
     private var hostIpText by mutableStateOf("")
     private var sessionState by mutableStateOf<SessionState>(SessionState.Idle)
     private var roomLink by mutableStateOf<String?>(null)
+    private var useEphemeralHotspot by mutableStateOf(false)
+    private var ephemeralHotspotState by mutableStateOf<EphemeralHotspotState>(EphemeralHotspotState.Inactive)
+    private var lastRoom by mutableStateOf<RoomLink?>(null)
     private var discoveredRoomsMap by mutableStateOf<Map<String, NsdDiscovery.DiscoveredRoom>>(emptyMap())
     private var availableUpdate by mutableStateOf<AppUpdater.UpdateInfo?>(null)
     private var updateDownloading by mutableStateOf(false)
@@ -69,6 +92,19 @@ class MainActivity : ComponentActivity() {
     private var updateError by mutableStateOf<String?>(null)
 
     private lateinit var nsdDiscovery: NsdDiscovery
+
+    private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val contents = result.contents?.trim().orEmpty()
+        if (contents.isEmpty()) return@registerForActivityResult
+        val parsed = RoomLink.parse(contents)
+        if (parsed == null || parsed.host.isBlank()) {
+            Toast.makeText(this, "Invalid Synco QR code", Toast.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        hostIpText = parsed.host
+        saveLastRoom(parsed)
+        launchListenerWithPermissions(parsed)
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -89,7 +125,24 @@ class MainActivity : ComponentActivity() {
                     ).show()
                 }
             }
-            PendingAction.LISTENER -> startListenerService()
+            PendingAction.LISTENER -> {
+                val target = pendingListenerTarget
+                pendingListenerTarget = null
+                startListenerService(target)
+            }
+            PendingAction.SCAN_QR -> {
+                val cameraGranted = results[Manifest.permission.CAMERA] == true ||
+                    hasPermission(Manifest.permission.CAMERA)
+                if (cameraGranted) {
+                    launchQrScanner()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Camera permission is required to scan QR codes",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
             PendingAction.NONE -> Unit
         }
     }
@@ -103,17 +156,18 @@ class MainActivity : ComponentActivity() {
                 action = HostAudioService.ACTION_START
                 putExtra(HostAudioService.EXTRA_MEDIA_PROJECTION_RESULT_CODE, result.resultCode)
                 putExtra(HostAudioService.EXTRA_MEDIA_PROJECTION_DATA, data)
+                putExtra(HostAudioService.EXTRA_ENABLE_EPHEMERAL_HOTSPOT, useEphemeralHotspot)
             }
             startForegroundService(intent)
 
-            val roomName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco Room"
+            val roomName = currentRoomName()
             nsdDiscovery.registerHost(
                 roomName = roomName,
                 port = WireProtocol.CONTROL_PORT,
                 onRegistered = { _ -> },
                 onError = { _ -> },
             )
-            roomLink = buildRoomLink(roomName)
+            roomLink = buildRoomLink(roomName, ephemeralHotspotState)
         } else {
             Toast.makeText(
                 this,
@@ -126,20 +180,26 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         nsdDiscovery = NsdDiscovery(applicationContext)
+        lastRoom = loadLastRoom()
         checkForAppUpdate()
         lifecycleScope.launch {
-            combine(HostAudioService.state, ListenerAudioService.state) { host, listener ->
-                when {
+            combine(
+                HostAudioService.state,
+                ListenerAudioService.state,
+                HostAudioService.ephemeralHotspotState,
+            ) { host, listener, hotspot ->
+                val combined = when {
                     host !is SessionState.Idle -> host
                     listener !is SessionState.Idle -> listener
                     else -> SessionState.Idle
                 }
-            }.collect { combined ->
+                combined to hotspot
+            }.collect { (combined, hotspot) ->
                 sessionState = combined
-                if (combined.isHosting && roomLink == null) {
-                    val roomName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco Room"
-                    roomLink = buildRoomLink(roomName)
-                } else if (!combined.isHosting && roomLink != null) {
+                ephemeralHotspotState = hotspot
+                if (combined.isHosting) {
+                    roomLink = buildRoomLink(currentRoomName(), hotspot)
+                } else if (roomLink != null) {
                     roomLink = null
                 }
             }
@@ -151,6 +211,20 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
+                    val currentLink = roomLink
+                    val qrBitmap = remember(currentLink) {
+                        currentLink?.let { QrCodeGenerator.encode(it)?.asImageBitmap() }
+                    }
+                    val hotspotStatusLabel = when (val state = ephemeralHotspotState) {
+                        EphemeralHotspotState.Inactive -> null
+                        EphemeralHotspotState.Starting -> "Starting private temporary hotspot..."
+                        is EphemeralHotspotState.Active -> "Temp hotspot active: ${state.ssid}"
+                        is EphemeralHotspotState.Error -> "Temp hotspot unavailable: ${state.message}"
+                    }
+                    val savedRoomLabel = lastRoom?.let { room ->
+                        room.name.ifBlank { room.host }
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -164,13 +238,28 @@ class MainActivity : ComponentActivity() {
                             onStartListener = { onJoinTapped() },
                             onEarbudOffsetChange = { offsetMs -> onEarbudOffsetChanged(offsetMs) },
                             sessionState = sessionState,
-                            roomLink = roomLink,
+                            roomLink = currentLink,
                             discoveredRooms = discoveredRoomsMap.keys.sorted(),
                             onSelectRoom = { roomName -> onRoomSelected(roomName) },
                             onStopHost = { onStopHostTapped() },
                             onStopListener = { onStopListenerTapped() },
                             hostIpText = hostIpText,
                             onHostIpChange = { hostIpText = it },
+                            useEphemeralHotspot = useEphemeralHotspot,
+                            onUseEphemeralHotspotChange = { useEphemeralHotspot = it },
+                            ephemeralHotspotStatus = hotspotStatusLabel,
+                            hostQrContent = qrBitmap?.let { bitmap ->
+                                {
+                                    Image(
+                                        bitmap = bitmap,
+                                        contentDescription = "Synco room QR code",
+                                        modifier = Modifier.size(196.dp),
+                                    )
+                                }
+                            },
+                            lastRoomLabel = savedRoomLabel,
+                            onRejoinLastRoom = { onRejoinLastRoomTapped() },
+                            onScanQr = { onScanQrTapped() },
                         )
                     }
 
@@ -262,11 +351,45 @@ class MainActivity : ComponentActivity() {
 
     private fun onRoomSelected(serviceName: String) {
         val room = discoveredRoomsMap[serviceName] ?: return
+        val target = RoomLink(
+            host = room.hostIp,
+            port = room.port,
+            name = room.serviceName,
+        )
         hostIpText = room.hostIp
+        saveLastRoom(target)
+        launchListenerWithPermissions(target)
+    }
+
+    private fun onRejoinLastRoomTapped() {
+        val saved = lastRoom ?: return
+        hostIpText = saved.host
+        launchListenerWithPermissions(saved)
+    }
+
+    private fun onScanQrTapped() {
+        if (hasPermission(Manifest.permission.CAMERA)) {
+            launchQrScanner()
+        } else {
+            pendingAction = PendingAction.SCAN_QR
+            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+        }
+    }
+
+    private fun launchQrScanner() {
+        val options = ScanOptions().apply {
+            setPrompt("Scan Synco host QR code")
+            setBeepEnabled(false)
+            setOrientationLocked(false)
+        }
+        qrScanLauncher.launch(options)
     }
 
     private fun onHostTapped() {
-        val missing = missingPermissions(includeRecordAudio = true)
+        val missing = missingPermissions(
+            includeRecordAudio = true,
+            includeHotspot = useEphemeralHotspot,
+        )
         if (missing.isEmpty()) {
             launchMediaProjectionConsent()
         } else {
@@ -292,26 +415,33 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun onJoinTapped() {
-        if (resolveTargetHost() == null) {
+        val target = resolveTargetRoomLink()
+        if (target == null) {
             Toast.makeText(this, "Enter a host IP or valid synco:// link", Toast.LENGTH_SHORT).show()
             return
         }
-        val missing = missingPermissions(includeRecordAudio = false)
+        saveLastRoom(target)
+        launchListenerWithPermissions(target)
+    }
+
+    private fun launchListenerWithPermissions(target: RoomLink) {
+        val missing = missingPermissions(includeRecordAudio = false, includeHotspot = false)
         if (missing.isEmpty()) {
-            startListenerService()
+            startListenerService(target)
         } else {
+            pendingListenerTarget = target
             pendingAction = PendingAction.LISTENER
             permissionLauncher.launch(missing.toTypedArray())
         }
     }
 
-    private fun resolveTargetHost(): String? {
+    private fun resolveTargetRoomLink(): RoomLink? {
         val trimmed = hostIpText.trim()
         if (trimmed.isEmpty()) return null
         return if (trimmed.startsWith(RoomLink.SCHEME, ignoreCase = true)) {
-            RoomLink.parse(trimmed)?.host
+            RoomLink.parse(trimmed)?.takeIf { it.host.isNotBlank() }
         } else {
-            trimmed
+            RoomLink(host = trimmed, port = WireProtocol.CONTROL_PORT)
         }
     }
 
@@ -325,19 +455,52 @@ class MainActivity : ComponentActivity() {
         mediaProjectionLauncher.launch(captureIntent)
     }
 
-    private fun startListenerService() {
-        val targetHost = resolveTargetHost()
-        if (targetHost == null) {
+    private fun startListenerService(explicitTarget: RoomLink? = null) {
+        val target = explicitTarget ?: resolveTargetRoomLink()
+        if (target == null || target.host.isBlank()) {
             Toast.makeText(this, "Enter a host IP or valid synco:// link", Toast.LENGTH_SHORT).show()
             return
         }
         val intent = Intent(this, ListenerAudioService::class.java).apply {
             action = ListenerAudioService.ACTION_START
-            putExtra(ListenerAudioService.EXTRA_HOST_IP, targetHost)
+            putExtra(ListenerAudioService.EXTRA_HOST_IP, target.host)
             putExtra(ListenerAudioService.EXTRA_OFFSET_MS, currentEarbudOffsetMs)
+            if (target.hasEphemeralHotspot) {
+                putExtra(ListenerAudioService.EXTRA_HOTSPOT_SSID, target.ssid)
+                putExtra(ListenerAudioService.EXTRA_HOTSPOT_PASSPHRASE, target.passphrase)
+                putExtra(ListenerAudioService.EXTRA_HOTSPOT_SECURITY, target.security)
+            }
         }
         startForegroundService(intent)
     }
+
+    private fun saveLastRoom(room: RoomLink) {
+        lastRoom = room
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAST_HOST, room.host)
+            .putString(KEY_LAST_NAME, room.name)
+            .putString(KEY_LAST_SSID, room.ssid)
+            .putString(KEY_LAST_PASSPHRASE, room.passphrase)
+            .putString(KEY_LAST_SECURITY, room.security)
+            .apply()
+    }
+
+    private fun loadLastRoom(): RoomLink? {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val host = prefs.getString(KEY_LAST_HOST, null)?.takeIf { it.isNotBlank() } ?: return null
+        return RoomLink(
+            host = host,
+            port = WireProtocol.CONTROL_PORT,
+            name = prefs.getString(KEY_LAST_NAME, "").orEmpty(),
+            ssid = prefs.getString(KEY_LAST_SSID, "").orEmpty(),
+            passphrase = prefs.getString(KEY_LAST_PASSPHRASE, "").orEmpty(),
+            security = prefs.getString(KEY_LAST_SECURITY, "").orEmpty(),
+        )
+    }
+
+    private fun currentRoomName(): String =
+        Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco Room"
 
     private fun onEarbudOffsetChanged(offsetMs: Int) {
         val clamped = ControlMessage.clampEarbudOffsetMs(offsetMs)
@@ -350,11 +513,24 @@ class MainActivity : ComponentActivity() {
         runCatching { startService(intent) }
     }
 
-    private fun buildRoomLink(roomName: String): String? =
-        findLocalIpv4Address()?.let {
+    private fun buildRoomLink(roomName: String, hotspotState: EphemeralHotspotState): String? =
+        if (useEphemeralHotspot && hotspotState is EphemeralHotspotState.Active) {
             runCatching {
-                RoomLink(host = it, port = WireProtocol.CONTROL_PORT, name = roomName).encode()
+                RoomLink(
+                    host = hotspotState.hostIp,
+                    port = WireProtocol.CONTROL_PORT,
+                    name = roomName,
+                    ssid = hotspotState.ssid,
+                    passphrase = hotspotState.passphrase,
+                    security = hotspotState.security,
+                ).encode()
             }.getOrNull()
+        } else {
+            findLocalIpv4Address()?.let {
+                runCatching {
+                    RoomLink(host = it, port = WireProtocol.CONTROL_PORT, name = roomName).encode()
+                }.getOrNull()
+            }
         }
 
     private fun findLocalIpv4Address(): String? = runCatching {
@@ -368,10 +544,22 @@ class MainActivity : ComponentActivity() {
             ?.hostAddress
     }.getOrNull()
 
-    private fun missingPermissions(includeRecordAudio: Boolean): List<String> {
+    private fun missingPermissions(
+        includeRecordAudio: Boolean,
+        includeHotspot: Boolean,
+    ): List<String> {
         val missing = mutableListOf<String>()
         if (includeRecordAudio && !hasPermission(Manifest.permission.RECORD_AUDIO)) {
             missing.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (includeHotspot) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (!hasPermission(Manifest.permission.NEARBY_WIFI_DEVICES)) {
+                    missing.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                }
+            } else if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
+                missing.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !hasPermission(Manifest.permission.POST_NOTIFICATIONS)

@@ -10,8 +10,14 @@ data class RoomLink(
     val host: String,
     val port: Int = WireProtocol.CONTROL_PORT,
     val pin: String = "",
-    val name: String = ""
+    val name: String = "",
+    val ssid: String = "",
+    val passphrase: String = "",
+    val security: String = ""
 ) {
+    val hasEphemeralHotspot: Boolean
+        get() = ssid.isNotBlank()
+
     fun encode(): String {
         val trimmedHost = host.trim()
         require(trimmedHost.isNotEmpty()) { "Host must not be blank" }
@@ -26,6 +32,9 @@ data class RoomLink(
         val params = buildList {
             if (pin.isNotEmpty()) add("pin=${percentEncode(pin)}")
             if (name.isNotEmpty()) add("name=${percentEncode(name)}")
+            if (ssid.isNotEmpty()) add("ssid=${percentEncode(ssid)}")
+            if (passphrase.isNotEmpty()) add("pw=${percentEncode(passphrase)}")
+            if (security.isNotEmpty()) add("sec=${percentEncode(security)}")
         }
         val query = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
         return "$SCHEME$hostPart:$port$query"
@@ -85,6 +94,9 @@ data class RoomLink(
 
             var pin = ""
             var name = ""
+            var ssid = ""
+            var passphrase = ""
+            var security = ""
             if (!query.isNullOrEmpty()) {
                 for (pair in query.split('&')) {
                     if (pair.isEmpty()) continue
@@ -98,11 +110,22 @@ data class RoomLink(
                     when (key) {
                         "pin" -> pin = value
                         "name" -> name = value
+                        "ssid" -> ssid = value
+                        "pw" -> passphrase = value
+                        "sec" -> security = value
                     }
                 }
             }
 
-            return RoomLink(host = host, port = port, pin = pin, name = name)
+            return RoomLink(
+                host = host,
+                port = port,
+                pin = pin,
+                name = name,
+                ssid = ssid,
+                passphrase = passphrase,
+                security = security
+            )
         }
 
         private fun parsePortSuffix(suffix: String): Int? {
