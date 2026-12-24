@@ -17,6 +17,7 @@ public:
     void stop();
 
     size_t enqueuePcm(const float* samples, size_t sampleCount);
+    size_t bufferedSamples() const;
     void setDriftRatio(double ratio);
     void setGain(float gain);
     void clearBuffer();

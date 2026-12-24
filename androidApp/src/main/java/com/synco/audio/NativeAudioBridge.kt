@@ -17,6 +17,7 @@ object NativeAudioBridge {
     external fun nativeStart(): Boolean
     external fun nativeStop()
     external fun nativeEnqueuePcm(pcm: FloatArray, length: Int): Int
+    external fun nativeGetBufferedSamples(): Int
     external fun nativeSetDriftRatio(ratio: Double)
     external fun nativeSetGain(gain: Float)
     external fun nativeClearBuffer()

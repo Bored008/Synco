@@ -11,8 +11,8 @@
 namespace synco {
 
 namespace {
-// ~1 second of stereo float PCM capacity at 48 kHz (rounded up to power of two).
-constexpr size_t kRingBufferSamples = 131072;
+// ~341 ms of stereo float PCM capacity at 48 kHz (power of two).
+constexpr size_t kRingBufferSamples = 32768;
 constexpr size_t kScratchFrames = 2048;
 } // namespace
 
@@ -65,6 +65,10 @@ void OboePlayer::stop() {
 
 size_t OboePlayer::enqueuePcm(const float* samples, size_t sampleCount) {
     return ringBuffer_.write(samples, sampleCount);
+}
+
+size_t OboePlayer::bufferedSamples() const {
+    return ringBuffer_.availableRead();
 }
 
 void OboePlayer::setDriftRatio(double ratio) {

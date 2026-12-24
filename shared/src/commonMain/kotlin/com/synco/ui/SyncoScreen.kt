@@ -260,7 +260,10 @@ fun SyncoScreen(
                         statusLabel = sessionState.label,
                         offsetLabel = offsetLabel,
                     )
-                    LatencyGraphCard(telemetry = latencyTelemetry)
+                    LatencyGraphCard(
+                        telemetry = latencyTelemetry,
+                        isHosting = sessionState.isHosting,
+                    )
                     EarbudTrimCard(
                         earbudOffsetMs = earbudOffsetMs,
                         roundedOffset = roundedOffset,
@@ -1537,7 +1540,10 @@ private fun RoomLinkChip(link: String) {
 }
 
 @Composable
-private fun LatencyGraphCard(telemetry: LatencyTelemetry) {
+private fun LatencyGraphCard(
+    telemetry: LatencyTelemetry,
+    isHosting: Boolean = false,
+) {
     val samples = telemetry.samplesMs
     val cardBorder = BorderStroke(1.5.dp, Color(0xFF1B1F27))
     val cobalt = Color(0xFF2D55D6)
@@ -1591,7 +1597,7 @@ private fun LatencyGraphCard(telemetry: LatencyTelemetry) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "LATENCY GRAPH",
+                            text = if (isHosting) "DJ PACKET JITTER" else "LATENCY GRAPH",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = ink,
                         )
@@ -1627,7 +1633,11 @@ private fun LatencyGraphCard(telemetry: LatencyTelemetry) {
                     }
                 }
                 Text(
-                    text = "Round-trip delay between host and this phone. Lower and flatter is better.",
+                    text = if (isHosting) {
+                        "Arrival variation of the DJ's audio packets (not total lip-sync delay). Lower and flatter is better."
+                    } else {
+                        "Network round-trip delay between host and this phone (not total speaker delay)."
+                    },
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
                     color = SyncoPalette.MutedInk,
                 )

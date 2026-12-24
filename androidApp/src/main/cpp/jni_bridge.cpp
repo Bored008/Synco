@@ -56,6 +56,13 @@ Java_com_synco_audio_NativeAudioBridge_nativeEnqueuePcm(
     return static_cast<jint>(written);
 }
 
+JNIEXPORT jint JNICALL
+Java_com_synco_audio_NativeAudioBridge_nativeGetBufferedSamples(JNIEnv* /*env*/, jobject /*thiz*/) {
+    std::lock_guard<std::mutex> lock(gPlayerMutex);
+    if (!gPlayer) return 0;
+    return static_cast<jint>(gPlayer->bufferedSamples());
+}
+
 JNIEXPORT void JNICALL
 Java_com_synco_audio_NativeAudioBridge_nativeSetDriftRatio(
     JNIEnv* /*env*/,

@@ -41,7 +41,7 @@ class AudioCaptureSource(
         val minBufferBytes = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, ENCODING)
         if (minBufferBytes <= 0) return false
 
-        val bufferBytes = maxOf(minBufferBytes, FRAME_FLOATS * Float.SIZE_BYTES * 4)
+        val bufferBytes = maxOf(minBufferBytes, FRAME_FLOATS * Float.SIZE_BYTES * 2)
         val record = try {
             AudioRecord.Builder()
                 .setAudioFormat(format)

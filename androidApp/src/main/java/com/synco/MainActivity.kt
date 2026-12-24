@@ -749,16 +749,15 @@ class MainActivity : ComponentActivity() {
 
     private fun loadProfile() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val defaultName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco User"
-        profileName = prefs.getString(KEY_PROFILE_NAME, defaultName)
+        profileName = prefs.getString(KEY_PROFILE_NAME, "Synco User")
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: defaultName
+            ?: "Synco User"
         profileAvatarId = prefs.getInt(KEY_PROFILE_AVATAR_ID, 0)
     }
 
     private fun saveProfile(name: String, avatarId: Int) {
-        val cleaned = name.trim().ifBlank { Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco User" }
+        val cleaned = name.trim().ifBlank { "Synco User" }
         profileName = cleaned
         profileAvatarId = avatarId
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -766,6 +765,9 @@ class MainActivity : ComponentActivity() {
             .putString(KEY_PROFILE_NAME, cleaned)
             .putInt(KEY_PROFILE_AVATAR_ID, avatarId)
             .apply()
+        if (sessionState.isHosting) {
+            roomLink = buildRoomLink(currentRoomName(), ephemeralHotspotState)
+        }
     }
 
     private fun loadAudioSettings() {
@@ -865,7 +867,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun currentRoomName(): String =
-        Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco Room"
+        profileName.trim().ifBlank { "Synco Room" }
 
     private fun onEarbudOffsetChanged(offsetMs: Int) {
         val clamped = ControlMessage.clampEarbudOffsetMs(offsetMs)

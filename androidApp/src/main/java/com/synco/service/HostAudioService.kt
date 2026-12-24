@@ -77,7 +77,7 @@ class HostAudioService : Service() {
         )
     }
     @Volatile
-    private var hostDisplayName: String = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Synco Host"
+    private var hostDisplayName: String = "Synco Host"
     @Volatile
     private var hostAvatarId: Int = 0
 
@@ -480,6 +480,13 @@ class HostAudioService : Service() {
         _latencyTelemetry.value = LatencyTelemetry()
     }
 
+    private fun enqueueRemoteDjPcm(totalFloats: Int) {
+        if (NativeAudioBridge.nativeGetBufferedSamples() > MAX_REMOTE_DJ_BUFFERED_SAMPLES) {
+            NativeAudioBridge.nativeClearBuffer()
+        }
+        NativeAudioBridge.nativeEnqueuePcm(remoteDjPcmBuffer, totalFloats)
+    }
+
     private fun playRemoteDjPacketLocally(packet: UdpAudioTransport.AudioPacket) {
         var needsFocusSetup = false
         synchronized(remoteDjLock) {
@@ -513,7 +520,7 @@ class HostAudioService : Service() {
                         if (plcSamples > 0) {
                             val totalFloats = (plcSamples * WireProtocol.CHANNELS)
                                 .coerceAtMost(remoteDjPcmBuffer.size)
-                            NativeAudioBridge.nativeEnqueuePcm(remoteDjPcmBuffer, totalFloats)
+                            enqueueRemoteDjPcm(totalFloats)
                         }
                     }
                 }
@@ -537,7 +544,7 @@ class HostAudioService : Service() {
 
             val totalFloats = (decodedSamples * WireProtocol.CHANNELS)
                 .coerceAtMost(remoteDjPcmBuffer.size)
-            NativeAudioBridge.nativeEnqueuePcm(remoteDjPcmBuffer, totalFloats)
+            enqueueRemoteDjPcm(totalFloats)
         }
         if (needsFocusSetup) {
             remoteDjFocusController.registerPlaybackCallbackIfNeeded()
@@ -957,6 +964,9 @@ class HostAudioService : Service() {
         private const val TARGET_PLAY_DELAY_US = 80_000L
         private const val REMOTE_DJ_ACTIVE_WINDOW_MS = 1_500L
         private const val MAX_PLC_FRAMES = 4
+        private const val MAX_REMOTE_DJ_BUFFERED_MS = 100
+        private const val MAX_REMOTE_DJ_BUFFERED_SAMPLES =
+            (WireProtocol.SAMPLE_RATE * WireProtocol.CHANNELS * MAX_REMOTE_DJ_BUFFERED_MS) / 1000
         private const val PAUSE_REASON_OTHER_APP = "Paused for another app"
 
         const val ACTION_START = "com.synco.service.host.ACTION_START"

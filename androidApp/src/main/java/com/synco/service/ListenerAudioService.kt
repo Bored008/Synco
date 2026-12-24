@@ -977,6 +977,10 @@ class ListenerAudioService : Service() {
             if (NativeAudioBridge.isAvailable()) {
                 NativeAudioBridge.nativeClearBuffer()
             }
+            if (running.get() && exclusiveAudio) {
+                focusController.registerPlaybackCallbackIfNeeded()
+                focusController.requestFocus()
+            }
             applyEffectiveGain()
             restoreListenerNotificationIfRunning()
         }
