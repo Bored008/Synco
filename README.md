@@ -20,23 +20,26 @@ Stream low-latency stereo audio from one host phone to multiple listener phones 
 
 ## Screenshots
 
-UI screens designed in Stitch using [docs/design/DESIGN.md](docs/design/DESIGN.md) and the transparent vector emblem [docs/design/synco-logo.svg](docs/design/synco-logo.svg). The current Compose dashboard in `shared/src/commonMain/kotlin/com/synco/ui/` implements the logo header, separate Host and Join cards, collapsible manual `synco://` input, earbud latency trim card, and `HOME` / `HOST` / `JOIN` bottom bar. The QR pass and ephemeral hotspot screens are the v2 design target documented in [docs/design/qr-ephemeral-hotspot-note.md](docs/design/qr-ephemeral-hotspot-note.md).
+Live room capture alongside the **Tune** and **Profile** views implementing [docs/design/DESIGN.md](docs/design/DESIGN.md) and the transparent vector emblem [docs/design/synco-logo.svg](docs/design/synco-logo.svg).
 
-| Dashboard | Host Room & QR Pass (v2) | Join Room & QR Scan (v2) |
+| Home — Live Room & DJ Switch | Tune — Latency Graph & Controls | Profile — Identity & Updates |
 | :---: | :---: | :---: |
-| <img src="docs/screenshots/dashboard.png" alt="Synco dashboard screen" width="240" /> | <img src="docs/screenshots/host-qr.png" alt="Synco host room QR pass screen" width="240" /> | <img src="docs/screenshots/join-scan.png" alt="Synco join room QR scanner screen" width="240" /> |
+| <img src="docs/screenshots/dashboard-live.png" alt="Synco live home screen with QR code and DJ member badges" width="240" /> | <img src="docs/screenshots/tune-tab.jpg" alt="Synco Tune tab with live latency graph, earbud trim, and audio controls" width="240" /> | <img src="docs/screenshots/profile-tab.jpg" alt="Synco Profile tab with avatar editor and What's New updates" width="240" /> |
 
 ---
 
 ## What it does
 
 - **1-to-N synced playback** over local Wi-Fi or a phone hotspot (no internet needed).
-- **Tight clock alignment** with 8-probe UDP bursts feeding a double-precision **2D Kalman filter** (`offset` + `drift`).
-- **Smooth drift correction** via a lock-free SPSC ring buffer and linear resampler clamped to `±0.5%` (`[0.995, 1.005]`).
+- **Pass the Aux (DJ switching)** — long-press any member avatar to hand them the DJ role (or remove them). The host mutes its own capture while another device is DJ, plays the DJ's audio locally with a bounded `100 ms` buffer (and relays it to any other listeners), and restores host audio automatically when reclaiming DJ.
+- **Dual-mode pairing & one-tap Rejoin** — instant `synco://` QR code pass with a one-tap **Copy** chip, optional ephemeral local-only hotspot (`WifiManager.startLocalOnlyHotspot` + `WifiNetworkSpecifier`) that closes when the room ends, `NsdManager` (`_synco._tcp.`) discovery, and **Rejoin** for returning listeners.
+- **Shared audio focus, ducking & auto-resume** — powered by `AudioFocusStateMachine` and `ExclusiveAudioFocusController` on both host (remote-DJ playback) and listeners. Yields automatically when another media app plays, flushes stale PCM and auto-resumes when idle, and **ducks** to `25%` on short notifications instead of cutting out completely.
+- **Live Latency & DJ Packet Jitter graphs** — the **Tune** tab shows network round-trip delay (`LATENCY GRAPH`) on listeners and RFC 3550-style packet arrival variation (`DJ PACKET JITTER`) on hosts receiving from a remote DJ, with a `20 ms` reference line, quality badge (`Smooth` / `Good` / `Unstable`), and min/avg/max readouts.
+- **Tight clock alignment & drift correction** — 8-probe UDP bursts feeding a double-precision **2D Kalman filter** (`offset` + `drift`), lock-free SPSC ring buffer (`32768` samples ≈ `341 ms`), and linear resampler clamped to `±0.5%` (`[0.995, 1.005]`).
 - **Real Opus compression** (`48 kHz`, stereo, `20 ms` frames, `128 kbps`, in-band FEC and PLC) statically linked from `libopus v1.5.2`.
 - **Per-device earbud trim** (`-500..+500 ms`) to cancel SBC, AAC, aptX, and LDAC Bluetooth latency differences.
-- **Hotspot-safe discovery** using Android `NsdManager` (`_synco._tcp.`) with a `synco://` fallback link when multicast is blocked.
-- **Resilient networking** with `TCP_NODELAY`, `WIFI_MODE_FULL_LOW_LATENCY`, exponential-backoff auto-reconnect (`500 ms` to `8 s`), and `ACTION_AUDIO_BECOMING_NOISY` muting.
+- **Local profiles & live Room Members** — display name (used for room name, NSD, QR link, and `Rejoin:` instead of hardware model numbers) + curated circular avatar colors, live member count with `HOST` and `DJ` badges, and adaptive monochrome Android 13+ launcher icon.
+- **In-app updater & versioned releases** — fetches the rolling `latest` release plus archived `v0.1.<run>` builds with plain-English **What's New** notes.
 
 ---
 
@@ -83,7 +86,7 @@ Full module ownership and design notes live in [docs/architecture.md](docs/archi
 
 | Plane | Transport & Port | Format | Purpose |
 | :--- | :--- | :--- | :--- |
-| **Control** | TCP `49152` | 4-byte BE length + UTF-8 JSON | `HELLO`, `WELCOME`, `JOIN`, `LEAVE`, `ROOM_STATE`, `SET_CLIENT_DELAY` |
+| **Control** | TCP `49152` | 4-byte BE length + UTF-8 JSON | `HELLO`, `WELCOME`, `JOIN`, `LEAVE`, `ROOM_STATE`, `SET_CLIENT_DELAY`, `SET_AUDIO_SOURCE`, `KICK` |
 | **Clock sync** | UDP `49153` | 32-byte fixed binary (BE) | 8-probe bursts (`T1..T4`) for Kalman offset & drift estimation |
 | **Audio** | UDP `49154` | 20-byte header + Opus (`<= 1500 B`) | Timestamped 48 kHz stereo frames with `KEYFRAME` and `SILENCE` flags |
 
@@ -137,13 +140,11 @@ Port defaults to `49152` when omitted. Supports IPv4, hostnames, and bracketed I
 
 ## 🚀 How to use
 
-1. **Connect phones to the same network.** Put all phones on one Wi-Fi router, or turn on the mobile hotspot on the host phone and connect the listeners to it.
-2. **Start the host.** Open Synco on the host phone, tap **Host Room**, allow microphone/notification permissions, and approve the Android audio capture prompt.
-3. **Note the room link.** Synco advertises `_synco._tcp.` over mDNS and displays a `synco://` fallback link on the host screen.
-4. **Join from listener phones.** Open Synco on each listener phone:
-   - Tap the discovered room in the **Join a Room** card, **or**
-   - Expand **Enter host IP or synco:// link** inside the **Join a Room** card (also expanded by default on the **Join** tab), paste the host IP or `synco://...` link, then tap **Join Room**.
-5. **Play audio and tune earbuds.** Start music or a video on the host phone. Playback starts once each listener's Kalman filter converges. If one pair of Bluetooth earbuds lags behind another, adjust its **Earbud Latency Trim** slider (`-50 ms`, `Reset`, `+50 ms`, or drag `-500..+500 ms`).
+1. **Connect phones to the same network.** Put all phones on one Wi-Fi router, enable the host's mobile hotspot, or turn on the built-in temporary hotspot toggle before hosting.
+2. **Set your profile (optional).** Open the **Profile** tab to choose a display name and avatar color. This name is used for your room, QR code, and listeners' `Rejoin:` button.
+3. **Start the host.** Tap **Host Room**, allow microphone/notification permissions, and approve the Android audio capture prompt. Share the QR code or tap **Copy** on the `synco://` link chip.
+4. **Join from listener phones.** Tap the center **Scan** button to scan the host's QR code, pick the discovered room in **Join a Room**, paste the `synco://` link manually, or tap **Rejoin** for your last room.
+5. **Pass the Aux & tune playback.** Long-press any member avatar in the **Members** box to switch DJ or remove them. Open the **Tune** tab to check the live **Latency Graph** / **DJ Packet Jitter**, adjust **Earbud Latency Trim** (`-500..+500 ms`), and toggle **Exclusive audio** or **Stop on disconnect**.
 
 ---
 
@@ -152,7 +153,7 @@ Port defaults to `49152` when omitted. Supports IPv4, hostnames, and bracketed I
 **Requirements:** JDK `17`, Gradle `8.13`, Android SDK Platform `35`, NDK (side by side), and CMake `3.22.1`.
 
 ```bash
-# Run shared KMP unit tests (20 tests, pure Kotlin)
+# Run shared KMP unit tests (pure Kotlin)
 gradle :shared:testDebugUnitTest --no-daemon
 
 # Build Android debug APK (fetches and statically links libopus v1.5.2)
@@ -169,22 +170,24 @@ Output APK: `androidApp/build/outputs/apk/debug/androidApp-debug.apk` (`arm64-v8
 Synco/
 ├── shared/                      # KMP + Compose Multiplatform (Android & iOS)
 │   ├── src/commonMain/kotlin/com/synco/
-│   │   ├── protocol/            # WireProtocol, ControlMessage, KalmanClockSync, RoomLink
+│   │   ├── audio/               # AudioFocusStateMachine (FULL / DUCKED / MUTED)
+│   │   ├── protocol/            # WireProtocol, ControlMessage, KalmanClockSync, HostLatencyTracker, RoomLink, RoomMember, LatencyTelemetry
 │   │   └── ui/                  # SyncoScreen, SyncoTheme, SyncoLogo (Compose)
-│   ├── src/commonTest/kotlin/   # 20 unit tests (zero platform dependencies)
+│   ├── src/commonTest/kotlin/   # Pure Kotlin unit tests (focus, latency, protocol, Kalman)
 │   └── src/iosMain/kotlin/      # MainViewController bridge for SwiftUI
 ├── androidApp/                  # Android app, services, discovery, capture
 │   ├── src/main/java/com/synco/
-│   │   ├── audio/               # NativeAudioBridge (JNI)
-│   │   ├── capture/             # AudioCaptureSource (AudioPlaybackCapture)
-│   │   ├── network/             # TcpControl, UdpAudio, UdpSync, NsdDiscovery
-│   │   └── service/             # HostAudioService, ListenerAudioService
-│   └── src/main/cpp/            # CMake + Oboe 1.9.3 + libopus v1.5.2 + SPSC + resampler + JNI
+│   │   ├── audio/               # NativeAudioBridge (JNI), ExclusiveAudioFocusController
+│   │   ├── capture/             # AudioCaptureSource (AudioPlaybackCapture, 40 ms floor)
+│   │   ├── network/             # TcpControl, UdpAudio, UdpSync, NsdDiscovery, QrCodeGenerator, EphemeralHotspotManager
+│   │   ├── service/             # HostAudioService, ListenerAudioService
+│   │   └── update/              # AppUpdater (versioned GitHub Releases + What's New)
+│   └── src/main/cpp/            # CMake + Oboe 1.9.3 + libopus v1.5.2 + SPSC (32768) + resampler + JNI
 ├── iosApp/                      # SwiftUI wrapper hosting SyncoShared (needs macOS + Xcode)
 ├── docs/
 │   ├── architecture.md
 │   ├── design/                  # DESIGN.md, synco-logo.svg, qr-ephemeral-hotspot-note.md
-│   └── screenshots/             # dashboard.png, host-qr.png, join-scan.png
+│   └── screenshots/             # dashboard-live.png, tune-tab.jpg, profile-tab.jpg
 └── .github/workflows/ci.yml
 ```
 
@@ -204,9 +207,8 @@ Synco/
 
 ## 🧭 Status and roadmap
 
-- **Android v1:** Built with `Oboe + Opus`, 20/20 shared unit tests passing, CI workflow configured on Gradle `8.13` / AGP `8.13.2`.
-- **Dashboard redesign:** Applied `SyncoTheme`, transparent 8-fold `SyncoLogo`, separate Host and Join cards, collapsible manual `synco://` input, and `HOME` / `HOST` / `JOIN` bottom bar.
-- **Next — Live 2-phone tuning:** Measure real inter-device skew and tune the `80 ms` playout buffer across Bluetooth earbuds.
-- **Next — QR + Ephemeral Hotspot (v2):** Implement `WifiManager.startLocalOnlyHotspot()` + `WifiNetworkSpecifier` pairing per [docs/design/qr-ephemeral-hotspot-note.md](docs/design/qr-ephemeral-hotspot-note.md).
+- **Android app:** Built with `Oboe + Opus`, shared unit tests passing, CI workflow on Gradle `8.13` / AGP `8.13.2`, versioned GitHub Releases + rolling `latest` prerelease with plain-English **What's New** notes.
+- **Shipped UI & room features:** Transparent `SyncoLogo` + adaptive monochrome icon, `Home / Host / Scan / Tune / Profile` bottom bar, QR + ephemeral hotspot pairing, one-tap **Rejoin**, **Profile** editor (display name & avatar colors), live **Room Members** with `HOST`/`DJ` badges, **Pass the Aux** DJ switching, shared audio-focus/ducking/auto-resume controller, bounded remote-DJ buffer (`100 ms` cap), and live **Latency Graph** / **DJ Packet Jitter** in **Tune**.
+- **Next — Live 2-phone tuning:** Measure real inter-device skew and tune the `80 ms` playout buffer and remote-DJ capture delay across Bluetooth earbuds.
 - **Next — Windows sender (v2):** Rust/`cpal` WASAPI loopback sender compatible with the same wire protocol.
 - **Next — iOS audio backend (v2):** Native `AVAudioEngine` playback in `iosApp/` (requires macOS + Xcode for `.ipa` builds).
