@@ -29,13 +29,53 @@ object AppUpdater {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 20_000
     private const val APK_ASSET_NAME = "Synco-debug.apk"
+    private const val DEFAULT_RELEASE_NOTES = "Bug fixes and performance improvements."
+    private const val MAX_RELEASE_BULLETS = 6
     private const val RELEASES_LIST_API_URL =
         "https://api.github.com/repos/Bored008/Synco/releases?per_page=8"
     private val SHA_REGEX = Regex("\\b([0-9a-fA-F]{40})\\b")
     private val BOILERPLATE_LINE_REGEX = Regex(
-        "^\\s*(?:[-*]\\s*)?(?:\\*\\*)?(?:commit|sha|git\\s+sha|build\\s+sha|full\\s+changelog)(?:\\*\\*)?\\s*:.*$",
+        "^\\s*(?:[-*•]\\s*)?(?:\\*\\*)?(?:commit|sha|git\\s+sha|build\\s+sha|full\\s+changelog)(?:\\*\\*)?\\s*:.*$",
         RegexOption.IGNORE_CASE,
     )
+    private val MARKDOWN_HEADER_REGEX = Regex("^#{1,6}\\s+.*$")
+    private val LEADING_BULLET_REGEX = Regex("^[-*•+]\\s+")
+    private val LEADING_SHA_REGEX = Regex("^`?[0-9a-fA-F]{7,40}`?\\s*[-:]?\\s*")
+    private val DEV_COMMIT_PREFIX_REGEX = Regex(
+        "^(?:chore|ci|build|refactor|test|docs|style|perf)(?:\\([^)]*\\))?!?\\s*:",
+        RegexOption.IGNORE_CASE,
+    )
+    private val USER_COMMIT_PREFIX_REGEX = Regex(
+        "^(?:feat|fix)(?:\\([^)]*\\))?!?\\s*:\\s*",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TECHNICAL_LINE_REGEX = Regex(
+        listOf(
+            "arm64-v8a",
+            "armeabi-v7a",
+            "x86_64",
+            "libopus",
+            "\\boboe\\b",
+            "archived build from",
+            "automatically updated from",
+            "version\\s+`?v\\d",
+            "latest synco update for android",
+            "for android\\.\\s*see the changes below",
+            "made their first contribution",
+        ).joinToString("|"),
+        RegexOption.IGNORE_CASE,
+    )
+    private val BY_USER_IN_URL_REGEX = Regex(
+        "\\s+by\\s+@[^\\s]+\\s+in\\s+https?://\\S+.*$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val URL_REGEX = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+    private val PR_REF_REGEX = Regex("\\s*\\(#\\d+\\)|(?:^|\\s)#\\d+\\b")
+    private val INLINE_SHA_REGEX = Regex(
+        "\\b[0-9a-fA-F]{40}\\b|`[0-9a-fA-F]{7,39}`|\\b(?=[0-9a-fA-F]*\\d)[0-9a-fA-F]{7,39}\\b",
+    )
+    private val EMPTY_PARENS_REGEX = Regex("\\(\\s*\\)")
+    private val MULTI_SPACE_REGEX = Regex("\\s{2,}")
 
     data class ReleaseEntry(
         val version: String,
@@ -209,29 +249,51 @@ object AppUpdater {
     }
 
     private fun cleanReleaseNotes(raw: String): String {
-        if (raw.isBlank()) return ""
-        val cleanedLines = mutableListOf<String>()
+        if (raw.isBlank()) return DEFAULT_RELEASE_NOTES
+        val bullets = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+
         for (rawLine in raw.lineSequence()) {
+            if (bullets.size >= MAX_RELEASE_BULLETS) break
             val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+            if (MARKDOWN_HEADER_REGEX.matches(trimmed)) continue
             if (BOILERPLATE_LINE_REGEX.matches(trimmed)) continue
-            val cleaned = trimmed
-                .replace(Regex("^`?[0-9a-fA-F]{7,40}`?\\s*[-:]?\\s*"), "")
-                .replace(Regex("^#{1,6}\\s+"), "")
+            if (TECHNICAL_LINE_REGEX.containsMatchIn(trimmed)) continue
+
+            var line = trimmed
+                .replace(LEADING_BULLET_REGEX, "")
+                .replace(LEADING_SHA_REGEX, "")
                 .replace("**", "")
                 .replace("__", "")
                 .trim()
-            if (cleaned.isEmpty()) {
-                if (cleanedLines.isNotEmpty() && cleanedLines.last().isNotEmpty()) {
-                    cleanedLines.add("")
-                }
-            } else {
-                cleanedLines.add(cleaned)
+
+            if (line.isEmpty()) continue
+            if (DEV_COMMIT_PREFIX_REGEX.containsMatchIn(line)) continue
+
+            line = line
+                .replace(USER_COMMIT_PREFIX_REGEX, "")
+                .replace(BY_USER_IN_URL_REGEX, "")
+                .replace(URL_REGEX, "")
+                .replace(PR_REF_REGEX, "")
+                .replace(INLINE_SHA_REGEX, "")
+                .replace("`", "")
+                .replace(EMPTY_PARENS_REGEX, "")
+                .replace(MULTI_SPACE_REGEX, " ")
+                .trim()
+                .trimStart('-', ':', '–', '—', ',', ' ')
+                .trimEnd('-', ':', '–', '—', ',', ' ')
+
+            if (line.isEmpty()) continue
+            val formatted = line.replaceFirstChar {
+                if (it.isLowerCase()) it.titlecase(java.util.Locale.ROOT) else it.toString()
+            }
+            if (seen.add(formatted.lowercase(java.util.Locale.ROOT))) {
+                bullets.add("• $formatted")
             }
         }
-        while (cleanedLines.isNotEmpty() && cleanedLines.last().isEmpty()) {
-            cleanedLines.removeAt(cleanedLines.lastIndex)
-        }
-        return cleanedLines.joinToString("\n")
+
+        return if (bullets.isEmpty()) DEFAULT_RELEASE_NOTES else bullets.joinToString("\n")
     }
 
     /**
