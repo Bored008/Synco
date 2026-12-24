@@ -970,9 +970,13 @@ class ListenerAudioService : Service() {
         }
         runCatching { transport?.close() }
 
-        val wasSharing = _isDjSharing.value || mutedByDjSharing.getAndSet(false)
+        val wasMutedForDj = mutedByDjSharing.getAndSet(false)
+        val wasSharing = _isDjSharing.value || wasMutedForDj
         _isDjSharing.value = false
         if (wasSharing) {
+            if (NativeAudioBridge.isAvailable()) {
+                NativeAudioBridge.nativeClearBuffer()
+            }
             applyEffectiveGain()
             restoreListenerNotificationIfRunning()
         }
