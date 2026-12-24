@@ -70,9 +70,9 @@ jobs:
       - name: Prepare release APKs
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
-          SHORT_SHA="${GITHUB_SHA::7}"
-          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
-          VERSIONED_APK="Synco-build-${{ github.run_number }}-${SHORT_SHA}.apk"
+          APP_VERSION="0.1.${{ github.run_number }}"
+          VERSIONED_APK="Synco-v${APP_VERSION}.apk"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "VERSIONED_APK=$VERSIONED_APK" >> "$GITHUB_ENV"
           cp androidApp/build/outputs/apk/debug/androidApp-debug.apk Synco-debug.apk
           cp androidApp/build/outputs/apk/debug/androidApp-debug.apk "$VERSIONED_APK"
@@ -82,7 +82,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Synco Latest Build
+          name: Synco Latest (v${{ env.APP_VERSION }})
           body: |
             Automatically updated from `${{ github.sha }}` on `main`.
             Includes `arm64-v8a`, `armeabi-v7a`, and `x86_64` with Oboe 1.9.3 and libopus v1.5.2.
@@ -91,14 +91,14 @@ jobs:
           overwrite_files: true
           files: Synco-debug.apk
 
-      - name: Publish archived GitHub Release for this build
+      - name: Publish versioned GitHub Release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}-${{ env.SHORT_SHA }}
-          name: Synco Build #${{ github.run_number }} (${{ env.SHORT_SHA }})
+          tag_name: v${{ env.APP_VERSION }}
+          name: Synco v${{ env.APP_VERSION }}
           body: |
-            Archived build from `${{ github.sha }}` on `main`.
+            Version `v${{ env.APP_VERSION }}` built from `${{ github.sha }}` on `main`.
             Includes `arm64-v8a`, `armeabi-v7a`, and `x86_64` with Oboe 1.9.3 and libopus v1.5.2.
           prerelease: false
           make_latest: "true"
