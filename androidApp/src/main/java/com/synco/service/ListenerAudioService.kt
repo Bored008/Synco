@@ -2,6 +2,8 @@ package com.synco.service
 
 import android.app.Activity
 import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -25,6 +27,7 @@ import android.os.PowerManager
 import android.os.Process
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.synco.MainActivity
 import com.synco.SyncoApp
 import com.synco.audio.ExclusiveAudioFocusController
 import com.synco.audio.FocusGainState
@@ -206,7 +209,12 @@ class ListenerAudioService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_STOP_DJ_CAPTURE -> {
+                cancelDjInviteNotification()
                 stopDjCapture()
+                return START_NOT_STICKY
+            }
+            ACTION_DECLINE_DJ_INVITE -> {
+                declineDjInvite()
                 return START_NOT_STICKY
             }
             ACTION_START, null -> {
@@ -491,6 +499,7 @@ class ListenerAudioService : Service() {
     ) {
         running.set(false)
         stopDjCapture()
+        cancelDjInviteNotification()
         focusController.release()
         mutedByNoisy.set(false)
         mutedByDjSharing.set(false)
@@ -627,10 +636,15 @@ class ListenerAudioService : Service() {
                             )
                             if (msg.activeSourceId == clientId) {
                                 if (!_isDjSharing.value) {
+                                    val wasInvited = _djInvited.value
                                     _djInvited.value = true
+                                    if (!wasInvited) {
+                                        showDjInviteNotification(effectiveHostName)
+                                    }
                                 }
                             } else {
                                 _djInvited.value = false
+                                cancelDjInviteNotification()
                                 if (_isDjSharing.value || djCaptureSource != null) {
                                     stopDjCapture()
                                 }
@@ -640,6 +654,7 @@ class ListenerAudioService : Service() {
                             if (msg.clientId.isBlank() || msg.clientId == clientId) {
                                 kickedByHost = true
                                 _djInvited.value = false
+                                cancelDjInviteNotification()
                                 _state.value = SessionState.Error(
                                     msg.reason.ifBlank { "Removed by host" }
                                 )
@@ -988,8 +1003,71 @@ class ListenerAudioService : Service() {
         }
     }
 
+    private fun sendDjDeclineToHost() {
+        val client = controlClient ?: return
+        if (!client.isConnected) return
+        Thread({
+            runCatching {
+                val msg = ControlMessage.SetAudioSource(targetClientId = "")
+                client.writeFrame(msg.encodeJson())
+            }
+        }, "Synco-ListenerDeclineDj").start()
+    }
+
+    private fun declineDjInvite() {
+        _djInvited.value = false
+        cancelDjInviteNotification()
+        if (_isDjSharing.value || djCaptureSource != null) {
+            stopDjCapture()
+        }
+        sendDjDeclineToHost()
+    }
+
+    private fun showDjInviteNotification(hostName: String) {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val acceptIntent = Intent(this, MainActivity::class.java).apply {
+            action = ACTION_ACCEPT_DJ_INVITE
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val acceptPending = PendingIntent.getActivity(
+            this,
+            20,
+            acceptIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val rejectIntent = Intent(this, ListenerAudioService::class.java).apply {
+            action = ACTION_DECLINE_DJ_INVITE
+        }
+        val rejectPending = PendingIntent.getService(
+            this,
+            21,
+            rejectIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val caller = hostName.ifBlank { "Host" }
+        val notification = NotificationCompat.Builder(this, SyncoApp.CHANNEL_DJ_INVITE)
+            .setContentTitle("$caller made you the DJ")
+            .setContentText("Share your phone's audio with the room?")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setAutoCancel(true)
+            .setContentIntent(acceptPending)
+            .addAction(android.R.drawable.ic_media_play, "Share Audio", acceptPending)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Reject", rejectPending)
+            .build()
+        runCatching { manager.notify(NOTIFICATION_ID_DJ_INVITE, notification) }
+    }
+
+    private fun cancelDjInviteNotification() {
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID_DJ_INVITE)
+        }
+    }
+
     private fun startForegroundForDjCapture() {
-        val notification = buildNotification("Sharing your audio as DJ")
+        cancelDjInviteNotification()
+        val notification = buildNotification("Sharing your audio as DJ", sharingDj = true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 startForeground(
@@ -1093,13 +1171,46 @@ class ListenerAudioService : Service() {
         wifiLock = null
     }
 
-    private fun buildNotification(text: String): Notification =
-        NotificationCompat.Builder(this, SyncoApp.CHANNEL_AUDIO_SYNC)
+    private fun buildNotification(text: String, sharingDj: Boolean = _isDjSharing.value): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            10,
+            openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val leaveIntent = Intent(this, ListenerAudioService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val leavePending = PendingIntent.getService(
+            this,
+            11,
+            leaveIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val builder = NotificationCompat.Builder(this, SyncoApp.CHANNEL_AUDIO_SYNC)
             .setContentTitle("Synco Listener")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentIntent(openPending)
             .setOngoing(true)
-            .build()
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Leave Room", leavePending)
+        if (sharingDj) {
+            val stopShareIntent = Intent(this, ListenerAudioService::class.java).apply {
+                action = ACTION_STOP_DJ_CAPTURE
+            }
+            val stopSharePending = PendingIntent.getService(
+                this,
+                12,
+                stopShareIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            builder.addAction(android.R.drawable.ic_media_pause, "Stop Sharing", stopSharePending)
+        }
+        return builder.build()
+    }
 
     companion object {
         const val ACTION_START = "com.synco.action.LISTENER_START"
@@ -1109,6 +1220,8 @@ class ListenerAudioService : Service() {
         const val ACTION_RESUME_AUDIO = "com.synco.action.RESUME_AUDIO"
         const val ACTION_START_DJ_CAPTURE = "com.synco.action.START_DJ_CAPTURE"
         const val ACTION_STOP_DJ_CAPTURE = "com.synco.action.STOP_DJ_CAPTURE"
+        const val ACTION_ACCEPT_DJ_INVITE = "com.synco.action.ACCEPT_DJ_INVITE"
+        const val ACTION_DECLINE_DJ_INVITE = "com.synco.action.DECLINE_DJ_INVITE"
         const val EXTRA_MEDIA_PROJECTION_RESULT_CODE = "com.synco.extra.LISTENER_MP_RESULT_CODE"
         const val EXTRA_MEDIA_PROJECTION_DATA = "com.synco.extra.LISTENER_MP_DATA"
         const val EXTRA_HOST_IP = "com.synco.extra.HOST_IP"
@@ -1144,6 +1257,7 @@ class ListenerAudioService : Service() {
 
         private const val TAG = "ListenerAudioService"
         private const val NOTIFICATION_ID = 1002
+        private const val NOTIFICATION_ID_DJ_INVITE = 1003
         private const val PAUSE_REASON_OTHER_APP = "Paused for another app"
         private const val PAUSE_REASON_DISCONNECTED = "Muted: headset disconnected"
         private const val SYNC_RETRY_MS = 250L

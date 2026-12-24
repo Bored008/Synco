@@ -15,8 +15,8 @@ object WireProtocol {
 
     const val SAMPLE_RATE = 48_000
     const val CHANNELS = 2
-    const val FRAME_MS = 20
-    const val FRAME_SAMPLES = (SAMPLE_RATE * FRAME_MS) / 1000 // 960
+    const val FRAME_MS = 10
+    const val FRAME_SAMPLES = (SAMPLE_RATE * FRAME_MS) / 1000 // 480
 
     const val FLAG_KEYFRAME: Byte = 1
     const val FLAG_SILENCE: Byte = 2

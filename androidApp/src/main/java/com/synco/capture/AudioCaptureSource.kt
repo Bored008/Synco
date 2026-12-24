@@ -7,6 +7,7 @@ import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.os.Process
+import com.synco.protocol.WireProtocol
 import java.util.concurrent.atomic.AtomicBoolean
 
 class AudioCaptureSource(
@@ -156,13 +157,13 @@ class AudioCaptureSource(
     }
 
     companion object {
-        const val SAMPLE_RATE = 48_000
-        const val CHANNELS = 2
-        const val FRAME_MS = 20
-        const val FRAME_SAMPLES = (SAMPLE_RATE * FRAME_MS) / 1000 // 960
-        const val FRAME_FLOATS = FRAME_SAMPLES * CHANNELS // 1920
+        const val SAMPLE_RATE = WireProtocol.SAMPLE_RATE
+        const val CHANNELS = WireProtocol.CHANNELS
+        const val FRAME_MS = WireProtocol.FRAME_MS
+        const val FRAME_SAMPLES = WireProtocol.FRAME_SAMPLES
+        const val FRAME_FLOATS = FRAME_SAMPLES * CHANNELS
         const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_STEREO
         const val ENCODING = AudioFormat.ENCODING_PCM_FLOAT
-        const val DEFAULT_SILENCE_FRAME_THRESHOLD = 25 // ~500 ms of consecutive all-zero frames
+        const val DEFAULT_SILENCE_FRAME_THRESHOLD = 50 // ~500 ms of consecutive all-zero frames
     }
 }

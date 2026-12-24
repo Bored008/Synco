@@ -19,8 +19,8 @@ constexpr size_t kMaxUdpPayloadBytes = 1500;
 
 constexpr int32_t kSampleRate = 48000;
 constexpr int32_t kChannels = 2;
-constexpr int32_t kFrameMs = 20;
-constexpr int32_t kFrameSamples = (kSampleRate * kFrameMs) / 1000; // 960
+constexpr int32_t kFrameMs = 10;
+constexpr int32_t kFrameSamples = (kSampleRate * kFrameMs) / 1000; // 480
 
 constexpr uint8_t kFlagKeyframe = 1u << 0;
 constexpr uint8_t kFlagSilence  = 1u << 1;

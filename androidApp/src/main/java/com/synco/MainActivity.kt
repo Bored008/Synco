@@ -252,6 +252,7 @@ class MainActivity : ComponentActivity() {
         loadProfile()
         loadAudioSettings()
         checkForAppUpdate()
+        handleIncomingIntent(intent)
         lifecycleScope.launch {
             combine(
                 HostAudioService.state,
@@ -832,6 +833,26 @@ class MainActivity : ComponentActivity() {
         runCatching { startService(intent) }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == ListenerAudioService.ACTION_ACCEPT_DJ_INVITE) {
+            intent.action = null
+            if (sessionState.isListenerActive || ListenerAudioService.state.value.isListenerActive) {
+                if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                    launchDjMediaProjectionConsent()
+                } else {
+                    pendingAction = PendingAction.DJ_CAPTURE
+                    permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                }
+            }
+        }
+    }
+
     private fun onAcceptDjTapped() {
         if (!sessionState.isListenerActive) return
         if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
@@ -844,9 +865,10 @@ class MainActivity : ComponentActivity() {
 
     private fun onDeclineDjTapped() {
         djInviteDismissed = true
-        if (isDjSharing) {
-            onStopDjSharingTapped()
+        val intent = Intent(this, ListenerAudioService::class.java).apply {
+            action = ListenerAudioService.ACTION_DECLINE_DJ_INVITE
         }
+        runCatching { startService(intent) }
     }
 
     private fun onStopDjSharingTapped() {

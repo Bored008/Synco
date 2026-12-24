@@ -2,6 +2,7 @@ package com.synco.service
 
 import android.app.Activity
 import android.app.Notification
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -15,6 +16,7 @@ import android.os.PowerManager
 import android.os.Process
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.synco.MainActivity
 import com.synco.SyncoApp
 import com.synco.audio.ExclusiveAudioFocusController
 import com.synco.audio.FocusGainState
@@ -342,6 +344,16 @@ class HostAudioService : Service() {
                             existing.copy(info = existing.info.copy(earbudOffsetMs = clampedOffset))
                         }
                         if (updated != null) {
+                            broadcastRoomState()
+                        }
+                    }
+                    is ControlMessage.SetAudioSource -> {
+                        val senderId = registeredClientId
+                        if (senderId != null && senderId == activeSourceId && msg.targetClientId.isBlank()) {
+                            Log.i(TAG, "Active DJ $senderId declined/released DJ role; reverting to host")
+                            activeSourceId = ""
+                            lastRemoteDjPacketMs = 0L
+                            stopHostRemoteDjPlayback()
                             broadcastRoomState()
                         }
                     }
@@ -950,13 +962,34 @@ class HostAudioService : Service() {
         wifiLock = null
     }
 
-    private fun buildNotification(text: String): Notification =
-        NotificationCompat.Builder(this, SyncoApp.CHANNEL_AUDIO_SYNC)
+    private fun buildNotification(text: String): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stopIntent = Intent(this, HostAudioService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPending = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, SyncoApp.CHANNEL_AUDIO_SYNC)
             .setContentTitle("Synco Host")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentIntent(openPending)
             .setOngoing(true)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "End Room", stopPending)
             .build()
+    }
 
     private fun Intent.extractProjectionData(): Intent? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

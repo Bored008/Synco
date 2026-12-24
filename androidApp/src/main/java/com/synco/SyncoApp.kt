@@ -17,6 +17,15 @@ class SyncoApp : Application() {
         )
         manager.createNotificationChannel(
             NotificationChannel(
+                CHANNEL_DJ_INVITE,
+                "DJ Invites",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts when the host invites you to share audio as DJ"
+            }
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
                 CHANNEL_UPDATES,
                 "App Updates",
                 NotificationManager.IMPORTANCE_DEFAULT
@@ -26,6 +35,7 @@ class SyncoApp : Application() {
 
     companion object {
         const val CHANNEL_AUDIO_SYNC = "synco_audio_sync"
+        const val CHANNEL_DJ_INVITE = "synco_dj_invite"
         const val CHANNEL_UPDATES = "synco_updates"
     }
 }

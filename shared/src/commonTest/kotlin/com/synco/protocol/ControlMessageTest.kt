@@ -79,7 +79,7 @@ class ControlMessageTest {
         val legacyHello = ControlMessage.decodeJson(
             """{"type":"HELLO","roomId":"r1","hostName":"H","sampleRate":48000,"channels":2,"frameMs":20,"opusBitrate":128000,"targetPlayDelayMs":80}"""
         )
-        assertEquals(ControlMessage.Hello(roomId = "r1", hostName = "H", hostAvatarId = 0), legacyHello)
+        assertEquals(ControlMessage.Hello(roomId = "r1", hostName = "H", frameMs = 20, hostAvatarId = 0), legacyHello)
 
         val legacyWelcome = ControlMessage.decodeJson(
             """{"type":"WELCOME","roomId":"r1","hostName":"H"}"""
