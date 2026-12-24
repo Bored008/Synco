@@ -14,14 +14,24 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -33,8 +43,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.journeyapps.barcodescanner.ScanContract
@@ -285,6 +298,11 @@ class MainActivity : ComponentActivity() {
                     }
 
                     availableUpdate?.let { update ->
+                        val dialogContainer = Color(0xFFFCFBF7)
+                        val dialogInk = Color(0xFF1B1F27)
+                        val dialogAccent = Color(0xFF2D55D6)
+                        val versionLabel = update.version.ifBlank { update.shortSha }
+
                         AlertDialog(
                             onDismissRequest = {
                                 if (!updateDownloading) {
@@ -292,19 +310,108 @@ class MainActivity : ComponentActivity() {
                                     updateError = null
                                 }
                             },
-                            title = { Text("Update available") },
+                            containerColor = dialogContainer,
+                            titleContentColor = dialogInk,
+                            textContentColor = dialogInk,
+                            shape = RoundedCornerShape(20.dp),
+                            title = {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Update available · $versionLabel",
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = dialogInk,
+                                    )
+                                    Surface(
+                                        color = dialogInk.copy(alpha = 0.08f),
+                                        shape = RoundedCornerShape(6.dp),
+                                    ) {
+                                        Text(
+                                            text = update.formattedSizeMb,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = dialogInk.copy(alpha = 0.78f),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                            },
                             text = {
-                                Column {
-                                    Text("New Synco build ${update.shortSha} (${update.formattedSizeMb}) is ready.")
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 360.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                    ) {
+                                        Text(
+                                            text = "What's new",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = dialogAccent,
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = update.releaseNotes.ifBlank {
+                                                "Bug fixes and performance improvements."
+                                            },
+                                            fontSize = 13.sp,
+                                            lineHeight = 19.sp,
+                                            color = dialogInk,
+                                        )
+                                        if (update.previousReleases.isNotEmpty()) {
+                                            Spacer(modifier = Modifier.height(14.dp))
+                                            HorizontalDivider(
+                                                thickness = 1.dp,
+                                                color = dialogInk.copy(alpha = 0.14f),
+                                            )
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Text(
+                                                text = "Previous versions",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = dialogInk.copy(alpha = 0.6f),
+                                            )
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            update.previousReleases.forEachIndexed { index, entry ->
+                                                if (index > 0) {
+                                                    HorizontalDivider(
+                                                        thickness = 1.dp,
+                                                        color = dialogInk.copy(alpha = 0.12f),
+                                                        modifier = Modifier.padding(vertical = 8.dp),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = entry.version,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = dialogInk,
+                                                )
+                                                if (entry.notes.isNotBlank()) {
+                                                    Text(
+                                                        text = entry.notes,
+                                                        fontSize = 12.sp,
+                                                        lineHeight = 17.sp,
+                                                        color = dialogInk.copy(alpha = 0.78f),
+                                                        modifier = Modifier.padding(top = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     if (updateDownloading) {
                                         LinearProgressIndicator(
                                             progress = { updateProgress / 100f },
+                                            color = dialogAccent,
+                                            trackColor = dialogInk.copy(alpha = 0.12f),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(top = 12.dp),
                                         )
                                         Text(
                                             text = "Downloading... $updateProgress%",
+                                            fontSize = 12.sp,
+                                            color = dialogInk.copy(alpha = 0.75f),
                                             modifier = Modifier.padding(top = 6.dp),
                                         )
                                     }
@@ -312,15 +419,21 @@ class MainActivity : ComponentActivity() {
                                         Text(
                                             text = message,
                                             color = MaterialTheme.colorScheme.error,
+                                            fontSize = 12.sp,
                                             modifier = Modifier.padding(top = 8.dp),
                                         )
                                     }
                                 }
                             },
                             confirmButton = {
-                                TextButton(
+                                Button(
                                     enabled = !updateDownloading,
                                     onClick = { startAppUpdate(update) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = dialogAccent,
+                                        contentColor = Color.White,
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
                                 ) {
                                     Text(if (updateDownloading) "Downloading..." else "Update")
                                 }
@@ -332,6 +445,9 @@ class MainActivity : ComponentActivity() {
                                         availableUpdate = null
                                         updateError = null
                                     },
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = dialogInk.copy(alpha = 0.75f),
+                                    ),
                                 ) {
                                     Text("Later")
                                 }

@@ -1526,7 +1526,7 @@ private fun FloatingPillNav(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(64.dp),
+            .height(74.dp),
         shape = SyncoShapes.Pill,
         color = SyncoPalette.Surface,
         border = SyncoPalette.InkBorder,
@@ -1534,141 +1534,213 @@ private fun FloatingPillNav(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NavCircleButton(
+            NavTabButton(
+                label = "Home",
                 selected = selectedTab == DashboardTab.HOME,
                 activeColor = SyncoPalette.StickerYellow,
                 onClick = { onSelectTab(DashboardTab.HOME) },
+                modifier = Modifier.weight(1f),
             ) {
-                HomeIcon(color = SyncoPalette.Ink, modifier = Modifier.size(20.dp))
+                HomeIcon(color = SyncoPalette.Ink, modifier = Modifier.size(24.dp))
             }
-            NavCircleButton(
+            NavTabButton(
+                label = "Host",
                 selected = selectedTab == DashboardTab.HOST,
                 activeColor = SyncoPalette.HostCoral,
                 onClick = { onSelectTab(DashboardTab.HOST) },
+                modifier = Modifier.weight(1f),
             ) {
-                BroadcastIcon(color = SyncoPalette.Ink, modifier = Modifier.size(20.dp))
+                BroadcastIcon(color = SyncoPalette.Ink, modifier = Modifier.size(24.dp))
             }
-            Box(
+            Column(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
+                    .weight(1f)
+                    .height(62.dp)
+                    .clip(SyncoShapes.Pill)
                     .background(SyncoPalette.Ink)
                     .clickable(onClick = onScanQr),
-                contentAlignment = Alignment.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
-                QrScanIcon(color = SyncoPalette.PureWhite, modifier = Modifier.size(22.dp))
+                QrScanIcon(color = SyncoPalette.PureWhite, modifier = Modifier.size(24.dp))
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Scan",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = SyncoPalette.PureWhite,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
-            NavCircleButton(
+            NavTabButton(
+                label = "Tune",
                 selected = selectedTab == DashboardTab.TUNE,
                 activeColor = SyncoPalette.JoinLavender,
                 onClick = { onSelectTab(DashboardTab.TUNE) },
+                modifier = Modifier.weight(1f),
             ) {
-                TuneSlidersIcon(color = SyncoPalette.Ink, modifier = Modifier.size(20.dp))
+                TuneSlidersIcon(
+                    color = SyncoPalette.Ink,
+                    knobFill = if (selectedTab == DashboardTab.TUNE) SyncoPalette.JoinLavender else SyncoPalette.Surface,
+                    modifier = Modifier.size(24.dp),
+                )
             }
-            NavCircleButton(
+            NavTabButton(
+                label = "Profile",
                 selected = selectedTab == DashboardTab.PROFILE,
                 activeColor = SyncoPalette.JoinMint,
                 onClick = { onSelectTab(DashboardTab.PROFILE) },
+                modifier = Modifier.weight(1f),
             ) {
-                ProfileIcon(color = SyncoPalette.Ink, modifier = Modifier.size(20.dp))
+                ProfileIcon(color = SyncoPalette.Ink, modifier = Modifier.size(24.dp))
             }
         }
     }
 }
 
 @Composable
-private fun NavCircleButton(
+private fun NavTabButton(
+    label: String,
     selected: Boolean,
     activeColor: Color,
     onClick: () -> Unit,
-    content: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: @Composable () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
+    Column(
+        modifier = modifier
+            .height(62.dp)
+            .clip(SyncoShapes.Pill)
             .background(if (selected) activeColor else Color.Transparent)
             .then(
                 if (selected) {
-                    Modifier.border(SyncoPalette.InkBorder, CircleShape)
+                    Modifier.border(SyncoPalette.InkBorder, SyncoShapes.Pill)
                 } else {
                     Modifier
                 }
             )
             .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        content()
+        icon()
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+            ),
+            color = SyncoPalette.Ink,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
 @Composable
 private fun HomeIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
-        val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         val w = size.width
         val h = size.height
-        val path = Path().apply {
-            moveTo(w * 0.14f, h * 0.48f)
-            lineTo(w * 0.50f, h * 0.16f)
-            lineTo(w * 0.86f, h * 0.48f)
-            lineTo(w * 0.78f, h * 0.48f)
-            lineTo(w * 0.78f, h * 0.86f)
-            lineTo(w * 0.22f, h * 0.86f)
-            lineTo(w * 0.22f, h * 0.48f)
-            close()
+        val roof = Path().apply {
+            moveTo(w * 0.12f, h * 0.48f)
+            lineTo(w * 0.50f, h * 0.14f)
+            lineTo(w * 0.88f, h * 0.48f)
         }
-        drawPath(path = path, color = color, style = stroke)
+        val house = Path().apply {
+            moveTo(w * 0.22f, h * 0.44f)
+            lineTo(w * 0.22f, h * 0.84f)
+            lineTo(w * 0.78f, h * 0.84f)
+            lineTo(w * 0.78f, h * 0.44f)
+        }
+        drawPath(path = roof, color = color, style = stroke)
+        drawPath(path = house, color = color, style = stroke)
+        drawLine(
+            color = color,
+            start = Offset(w * 0.43f, h * 0.84f),
+            end = Offset(w * 0.43f, h * 0.60f),
+            strokeWidth = 2.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.43f, h * 0.60f),
+            end = Offset(w * 0.57f, h * 0.60f),
+            strokeWidth = 2.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.57f, h * 0.60f),
+            end = Offset(w * 0.57f, h * 0.84f),
+            strokeWidth = 2.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
     }
 }
 
 @Composable
 private fun BroadcastIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
-        val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round)
+        val sw = 2.dp.toPx()
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
         val cx = size.width / 2f
-        val cy = size.height / 2f
-        drawCircle(color = color, radius = size.minDimension * 0.11f, center = Offset(cx, cy))
-        val innerR = size.minDimension * 0.26f
+        val cy = size.height * 0.44f
+        drawCircle(color = color, radius = size.minDimension * 0.10f, center = Offset(cx, cy))
+        drawLine(
+            color = color,
+            start = Offset(cx, cy + size.minDimension * 0.10f),
+            end = Offset(cx, size.height * 0.86f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+        val innerR = size.minDimension * 0.25f
         drawArc(
             color = color,
-            startAngle = -50f,
-            sweepAngle = 100f,
+            startAngle = -45f,
+            sweepAngle = 90f,
             useCenter = false,
             topLeft = Offset(cx - innerR, cy - innerR),
-            size = Size(innerR * 2, innerR * 2),
+            size = Size(innerR * 2f, innerR * 2f),
             style = stroke,
         )
         drawArc(
             color = color,
-            startAngle = 130f,
-            sweepAngle = 100f,
+            startAngle = 135f,
+            sweepAngle = 90f,
             useCenter = false,
             topLeft = Offset(cx - innerR, cy - innerR),
-            size = Size(innerR * 2, innerR * 2),
+            size = Size(innerR * 2f, innerR * 2f),
             style = stroke,
         )
-        val outerR = size.minDimension * 0.42f
+        val outerR = size.minDimension * 0.41f
         drawArc(
             color = color,
-            startAngle = -50f,
-            sweepAngle = 100f,
+            startAngle = -45f,
+            sweepAngle = 90f,
             useCenter = false,
             topLeft = Offset(cx - outerR, cy - outerR),
-            size = Size(outerR * 2, outerR * 2),
+            size = Size(outerR * 2f, outerR * 2f),
             style = stroke,
         )
         drawArc(
             color = color,
-            startAngle = 130f,
-            sweepAngle = 100f,
+            startAngle = 135f,
+            sweepAngle = 90f,
             useCenter = false,
             topLeft = Offset(cx - outerR, cy - outerR),
-            size = Size(outerR * 2, outerR * 2),
+            size = Size(outerR * 2f, outerR * 2f),
             style = stroke,
         )
     }
@@ -1708,11 +1780,12 @@ private fun HeadphonesIcon(color: Color, modifier: Modifier = Modifier) {
 @Composable
 private fun QrScanIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
-        val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val sw = 2.dp.toPx()
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
         val w = size.width
         val h = size.height
         val corner = w * 0.22f
-        val pad = w * 0.12f
+        val pad = w * 0.14f
         val path = Path().apply {
             moveTo(pad, pad + corner); lineTo(pad, pad); lineTo(pad + corner, pad)
             moveTo(w - pad - corner, pad); lineTo(w - pad, pad); lineTo(w - pad, pad + corner)
@@ -1720,57 +1793,46 @@ private fun QrScanIcon(color: Color, modifier: Modifier = Modifier) {
             moveTo(w - pad - corner, h - pad); lineTo(w - pad, h - pad); lineTo(w - pad, h - pad - corner)
         }
         drawPath(path = path, color = color, style = stroke)
-        drawRect(
+        drawLine(
             color = color,
-            topLeft = Offset(w * 0.32f, h * 0.32f),
-            size = Size(w * 0.15f, h * 0.15f),
-            style = stroke,
-        )
-        drawRect(
-            color = color,
-            topLeft = Offset(w * 0.53f, h * 0.32f),
-            size = Size(w * 0.15f, h * 0.15f),
-            style = stroke,
-        )
-        drawRect(
-            color = color,
-            topLeft = Offset(w * 0.32f, h * 0.53f),
-            size = Size(w * 0.15f, h * 0.15f),
-            style = stroke,
-        )
-        drawCircle(
-            color = color,
-            radius = w * 0.06f,
-            center = Offset(w * 0.61f, h * 0.61f),
+            start = Offset(w * 0.26f, h * 0.50f),
+            end = Offset(w * 0.74f, h * 0.50f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
         )
     }
 }
 
 @Composable
-private fun TuneSlidersIcon(color: Color, modifier: Modifier = Modifier) {
+private fun TuneSlidersIcon(
+    color: Color,
+    knobFill: Color = SyncoPalette.Surface,
+    modifier: Modifier = Modifier,
+) {
     Canvas(modifier = modifier) {
-        val sw = 1.9.dp.toPx()
+        val sw = 2.dp.toPx()
         val w = size.width
         val h = size.height
-        val ys = floatArrayOf(h * 0.28f, h * 0.50f, h * 0.72f)
-        val knobs = floatArrayOf(w * 0.62f, w * 0.34f, w * 0.68f)
-        ys.forEachIndexed { i, y ->
+        val xs = floatArrayOf(w * 0.22f, w * 0.50f, w * 0.78f)
+        val knobs = floatArrayOf(h * 0.34f, h * 0.66f, h * 0.42f)
+        val knobR = size.minDimension * 0.125f
+        xs.forEachIndexed { i, x ->
             drawLine(
                 color = color,
-                start = Offset(w * 0.14f, y),
-                end = Offset(w * 0.86f, y),
+                start = Offset(x, h * 0.14f),
+                end = Offset(x, h * 0.86f),
                 strokeWidth = sw,
                 cap = StrokeCap.Round,
             )
             drawCircle(
-                color = SyncoPalette.Surface,
-                radius = 2.8.dp.toPx(),
-                center = Offset(knobs[i], y),
+                color = knobFill,
+                radius = knobR,
+                center = Offset(x, knobs[i]),
             )
             drawCircle(
                 color = color,
-                radius = 2.8.dp.toPx(),
-                center = Offset(knobs[i], y),
+                radius = knobR,
+                center = Offset(x, knobs[i]),
                 style = Stroke(width = sw),
             )
         }
@@ -1780,22 +1842,22 @@ private fun TuneSlidersIcon(color: Color, modifier: Modifier = Modifier) {
 @Composable
 private fun ProfileIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
-        val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round)
+        val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         val w = size.width
         val h = size.height
         drawCircle(
             color = color,
-            radius = w * 0.17f,
-            center = Offset(w / 2f, h * 0.34f),
+            radius = size.minDimension * 0.18f,
+            center = Offset(w * 0.50f, h * 0.33f),
             style = stroke,
         )
         drawArc(
             color = color,
-            startAngle = 200f,
-            sweepAngle = 140f,
+            startAngle = 195f,
+            sweepAngle = 150f,
             useCenter = false,
-            topLeft = Offset(w * 0.18f, h * 0.58f),
-            size = Size(w * 0.64f, h * 0.50f),
+            topLeft = Offset(w * 0.16f, h * 0.58f),
+            size = Size(w * 0.68f, h * 0.54f),
             style = stroke,
         )
     }

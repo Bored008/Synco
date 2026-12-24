@@ -16,6 +16,7 @@ import androidx.core.content.FileProvider
 import com.synco.BuildConfig
 import com.synco.MainActivity
 import com.synco.SyncoApp
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -28,13 +29,28 @@ object AppUpdater {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 20_000
     private const val APK_ASSET_NAME = "Synco-debug.apk"
+    private const val RELEASES_LIST_API_URL =
+        "https://api.github.com/repos/Bored008/Synco/releases?per_page=8"
     private val SHA_REGEX = Regex("\\b([0-9a-fA-F]{40})\\b")
+    private val BOILERPLATE_LINE_REGEX = Regex(
+        "^\\s*(?:[-*]\\s*)?(?:\\*\\*)?(?:commit|sha|git\\s+sha|build\\s+sha|full\\s+changelog)(?:\\*\\*)?\\s*:.*$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    data class ReleaseEntry(
+        val version: String,
+        val notes: String,
+        val publishedAt: String,
+    )
 
     data class UpdateInfo(
         val remoteSha: String,
         val downloadUrl: String,
         val sizeBytes: Long,
         val publishedAt: String,
+        val version: String = "",
+        val releaseNotes: String = "",
+        val previousReleases: List<ReleaseEntry> = emptyList(),
     ) {
         val shortSha: String
             get() = remoteSha.take(7)
@@ -48,18 +64,42 @@ object AppUpdater {
     }
 
     /**
-     * Checks the rolling `latest` GitHub Release and returns [UpdateInfo] when its commit SHA
-     * differs from the baked-in [BuildConfig.GIT_SHA]. Safe to call from a background thread.
+     * Checks GitHub Releases (falling back to the rolling `latest` endpoint) and returns
+     * [UpdateInfo] when the remote commit SHA differs from [currentSha]. Safe to call from a
+     * background thread.
      */
     fun checkForUpdate(
         currentSha: String = BuildConfig.GIT_SHA,
-        apiUrl: String = BuildConfig.UPDATE_RELEASE_API_URL,
+        apiUrl: String = RELEASES_LIST_API_URL,
+        fallbackApiUrl: String = BuildConfig.UPDATE_RELEASE_API_URL,
     ): UpdateInfo? {
         if (currentSha.isBlank()) {
             Log.d(TAG, "Skipping update check: BuildConfig.GIT_SHA is empty")
             return null
         }
 
+        val candidates = listOf(apiUrl, fallbackApiUrl)
+            .filter { it.isNotBlank() }
+            .distinct()
+
+        for (endpoint in candidates) {
+            val payload = fetchJsonPayload(endpoint) ?: continue
+            val parseResult = runCatching {
+                val trimmed = payload.trimStart()
+                if (trimmed.startsWith("[")) {
+                    parseReleasesArray(JSONArray(trimmed), currentSha)
+                } else {
+                    parseSingleRelease(JSONObject(trimmed), currentSha)
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "Failed to parse release response from $endpoint: ${e.message}")
+            }
+            if (parseResult.isSuccess) return parseResult.getOrNull()
+        }
+        return null
+    }
+
+    private fun fetchJsonPayload(apiUrl: String): String? {
         val connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = CONNECT_TIMEOUT_MS
@@ -71,49 +111,127 @@ object AppUpdater {
         return try {
             val status = connection.responseCode
             if (status !in 200..299) {
-                Log.w(TAG, "GitHub release check returned HTTP $status")
+                Log.w(TAG, "GitHub release check ($apiUrl) returned HTTP $status")
                 return null
             }
-            val payload = connection.inputStream.bufferedReader().use { it.readText() }
-            val json = JSONObject(payload)
-            val body = json.optString("body", "")
-            val remoteSha = SHA_REGEX.find(body)?.groupValues?.getOrNull(1) ?: return null
-            if (remoteSha.equals(currentSha, ignoreCase = true)) {
-                return null
-            }
-
-            val assets = json.optJSONArray("assets") ?: return null
-            var chosenUrl: String? = null
-            var chosenSize = 0L
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name", "")
-                val url = asset.optString("browser_download_url", "")
-                if (url.isBlank()) continue
-                if (name.equals(APK_ASSET_NAME, ignoreCase = true)) {
-                    chosenUrl = url
-                    chosenSize = asset.optLong("size", 0L)
-                    break
-                }
-                if (chosenUrl == null && name.endsWith(".apk", ignoreCase = true)) {
-                    chosenUrl = url
-                    chosenSize = asset.optLong("size", 0L)
-                }
-            }
-
-            val downloadUrl = chosenUrl ?: return null
-            UpdateInfo(
-                remoteSha = remoteSha,
-                downloadUrl = downloadUrl,
-                sizeBytes = chosenSize,
-                publishedAt = json.optString("published_at", ""),
-            )
+            connection.inputStream.bufferedReader().use { it.readText() }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to check for updates: ${e.message}")
+            Log.w(TAG, "Failed to fetch updates from $apiUrl: ${e.message}")
             null
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun parseReleasesArray(releases: JSONArray, currentSha: String): UpdateInfo? {
+        var latestRelease: JSONObject? = null
+        val versionedReleases = mutableListOf<JSONObject>()
+
+        for (i in 0 until releases.length()) {
+            val release = releases.optJSONObject(i) ?: continue
+            if (release.optBoolean("draft", false)) continue
+            val tag = release.optString("tag_name", "").trim()
+            if (tag.equals("latest", ignoreCase = true)) {
+                if (latestRelease == null) latestRelease = release
+            } else if (!release.optBoolean("prerelease", false)) {
+                versionedReleases.add(release)
+            }
+        }
+
+        val primary = latestRelease ?: versionedReleases.firstOrNull() ?: return null
+        val remoteSha = SHA_REGEX.find(primary.optString("body", ""))?.groupValues?.getOrNull(1)
+            ?: return null
+        if (remoteSha.equals(currentSha, ignoreCase = true)) {
+            return null
+        }
+
+        val (downloadUrl, sizeBytes) = extractApkAsset(primary) ?: return null
+        val entries = versionedReleases.mapNotNull { release ->
+            val tag = release.optString("tag_name", "").trim()
+            if (tag.isEmpty()) return@mapNotNull null
+            ReleaseEntry(
+                version = tag,
+                notes = cleanReleaseNotes(release.optString("body", "")),
+                publishedAt = release.optString("published_at", ""),
+            )
+        }
+        val newest = entries.firstOrNull()
+        val previous = if (entries.size > 1) entries.drop(1) else emptyList()
+
+        return UpdateInfo(
+            remoteSha = remoteSha,
+            downloadUrl = downloadUrl,
+            sizeBytes = sizeBytes,
+            publishedAt = primary.optString("published_at", ""),
+            version = newest?.version.orEmpty(),
+            releaseNotes = newest?.notes ?: cleanReleaseNotes(primary.optString("body", "")),
+            previousReleases = previous,
+        )
+    }
+
+    private fun parseSingleRelease(json: JSONObject, currentSha: String): UpdateInfo? {
+        val body = json.optString("body", "")
+        val remoteSha = SHA_REGEX.find(body)?.groupValues?.getOrNull(1) ?: return null
+        if (remoteSha.equals(currentSha, ignoreCase = true)) {
+            return null
+        }
+        val (downloadUrl, sizeBytes) = extractApkAsset(json) ?: return null
+        val tag = json.optString("tag_name", "").trim()
+        val version = if (tag.equals("latest", ignoreCase = true)) "" else tag
+        return UpdateInfo(
+            remoteSha = remoteSha,
+            downloadUrl = downloadUrl,
+            sizeBytes = sizeBytes,
+            publishedAt = json.optString("published_at", ""),
+            version = version,
+            releaseNotes = cleanReleaseNotes(body),
+        )
+    }
+
+    private fun extractApkAsset(json: JSONObject): Pair<String, Long>? {
+        val assets = json.optJSONArray("assets") ?: return null
+        var chosenUrl: String? = null
+        var chosenSize = 0L
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "")
+            val url = asset.optString("browser_download_url", "")
+            if (url.isBlank()) continue
+            if (name.equals(APK_ASSET_NAME, ignoreCase = true)) {
+                return url to asset.optLong("size", 0L)
+            }
+            if (chosenUrl == null && name.endsWith(".apk", ignoreCase = true)) {
+                chosenUrl = url
+                chosenSize = asset.optLong("size", 0L)
+            }
+        }
+        return chosenUrl?.let { it to chosenSize }
+    }
+
+    private fun cleanReleaseNotes(raw: String): String {
+        if (raw.isBlank()) return ""
+        val cleanedLines = mutableListOf<String>()
+        for (rawLine in raw.lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (BOILERPLATE_LINE_REGEX.matches(trimmed)) continue
+            val cleaned = trimmed
+                .replace(Regex("^`?[0-9a-fA-F]{7,40}`?\\s*[-:]?\\s*"), "")
+                .replace(Regex("^#{1,6}\\s+"), "")
+                .replace("**", "")
+                .replace("__", "")
+                .trim()
+            if (cleaned.isEmpty()) {
+                if (cleanedLines.isNotEmpty() && cleanedLines.last().isNotEmpty()) {
+                    cleanedLines.add("")
+                }
+            } else {
+                cleanedLines.add(cleaned)
+            }
+        }
+        while (cleanedLines.isNotEmpty() && cleanedLines.last().isEmpty()) {
+            cleanedLines.removeAt(cleanedLines.lastIndex)
+        }
+        return cleanedLines.joinToString("\n")
     }
 
     /**
@@ -142,7 +260,7 @@ object AppUpdater {
         val notification = NotificationCompat.Builder(context, SyncoApp.CHANNEL_UPDATES)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("Synco update available")
-            .setContentText("New build ${info.shortSha} (${info.formattedSizeMb}) is ready to install.")
+            .setContentText("Synco ${info.version.ifBlank { info.shortSha }} (${info.formattedSizeMb}) is ready to install.")
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .build()
