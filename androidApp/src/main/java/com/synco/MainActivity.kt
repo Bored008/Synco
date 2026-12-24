@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,6 +41,7 @@ import com.synco.protocol.WireProtocol
 import com.synco.service.HostAudioService
 import com.synco.service.ListenerAudioService
 import com.synco.ui.SyncoScreen
+import com.synco.ui.SyncoTheme
 import com.synco.update.AppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
@@ -146,23 +146,17 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
+            SyncoTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .statusBarsPadding()
                             .navigationBarsPadding()
                     ) {
-                        OutlinedTextField(
-                            value = hostIpText,
-                            onValueChange = { hostIpText = it },
-                            label = { Text("Host IP or synco:// link") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 12.dp),
-                        )
                         SyncoScreen(
                             platformLabel = "Android",
                             engineStatus = buildEngineStatus(),
@@ -175,6 +169,8 @@ class MainActivity : ComponentActivity() {
                             onSelectRoom = { roomName -> onRoomSelected(roomName) },
                             onStopHost = { onStopHostTapped() },
                             onStopListener = { onStopListenerTapped() },
+                            hostIpText = hostIpText,
+                            onHostIpChange = { hostIpText = it },
                         )
                     }
 

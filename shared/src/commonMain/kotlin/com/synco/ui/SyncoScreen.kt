@@ -1,10 +1,13 @@
 package com.synco.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,35 +22,46 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.synco.protocol.SessionState
 import kotlin.math.roundToInt
 
 private const val MIN_OFFSET_MS = -500f
 private const val MAX_OFFSET_MS = 500f
 private const val NUDGE_STEP_MS = 50f
+
+private enum class DashboardTab(val label: String) {
+    HOME("HOME"),
+    HOST("HOST"),
+    JOIN("JOIN"),
+}
 
 @Composable
 fun SyncoScreen(
@@ -61,9 +75,13 @@ fun SyncoScreen(
     discoveredRooms: List<String> = emptyList(),
     onSelectRoom: (String) -> Unit = {},
     onStopHost: () -> Unit = {},
-    onStopListener: () -> Unit = {}
+    onStopListener: () -> Unit = {},
+    hostIpText: String = "",
+    onHostIpChange: (String) -> Unit = {},
 ) {
     var earbudOffsetMs by remember { mutableFloatStateOf(0f) }
+    var selectedTab by remember { mutableStateOf(DashboardTab.HOME) }
+    var showManualInput by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
     fun updateOffset(newValue: Float) {
@@ -74,328 +92,226 @@ fun SyncoScreen(
 
     val roundedOffset = earbudOffsetMs.roundToInt()
     val offsetLabel = if (roundedOffset > 0) "+$roundedOffset ms" else "$roundedOffset ms"
-
     val isHosting = sessionState.isHosting
     val isListenerActive = sessionState.isListenerActive
+    val manualInputExpanded = selectedTab == DashboardTab.JOIN || showManualInput
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SyncoPalette.Canvas),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // Header
+            DashboardHeader(
+                platformLabel = platformLabel,
+                engineStatus = engineStatus,
+                sessionState = sessionState,
+            )
+
+            if (selectedTab == DashboardTab.HOME || selectedTab == DashboardTab.HOST) {
+                HostRoomCard(
+                    isHosting = isHosting,
+                    roomLink = roomLink,
+                    onStartHost = onStartHost,
+                    onStopHost = onStopHost,
+                )
+            }
+
+            if (selectedTab == DashboardTab.HOME || selectedTab == DashboardTab.JOIN) {
+                JoinRoomCard(
+                    isListenerActive = isListenerActive,
+                    discoveredRooms = discoveredRooms,
+                    hostIpText = hostIpText,
+                    onHostIpChange = onHostIpChange,
+                    manualInputExpanded = manualInputExpanded,
+                    showToggle = selectedTab != DashboardTab.JOIN,
+                    onToggleManualInput = { showManualInput = !showManualInput },
+                    onSelectRoom = onSelectRoom,
+                    onStartListener = onStartListener,
+                    onStopListener = onStopListener,
+                )
+            }
+
+            EarbudTrimCard(
+                earbudOffsetMs = earbudOffsetMs,
+                roundedOffset = roundedOffset,
+                offsetLabel = offsetLabel,
+                isActive = sessionState.isActive,
+                onOffsetChange = ::updateOffset,
+            )
+        }
+
+        FloatingPillNav(
+            selectedTab = selectedTab,
+            onSelectTab = { selectedTab = it },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        )
+    }
+}
+
+@Composable
+private fun DashboardHeader(
+    platformLabel: String,
+    engineStatus: String,
+    sessionState: SessionState,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SyncoLogo(
+                    modifier = Modifier.size(34.dp),
+                    tint = SyncoPalette.Ink,
+                )
+                Text(
+                    text = "SYNCO",
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = SyncoPalette.Ink,
+                )
+                StickerBadge(
+                    text = "LOCAL",
+                    backgroundColor = SyncoPalette.JoinMint,
+                    rotationDegrees = -6f,
+                )
+            }
+
+            StatusPill(
+                label = sessionState.label,
+                active = sessionState.isActive,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .weight(1f, fill = false),
+            )
+        }
+
+        Text(
+            text = "$platformLabel | Audio: $engineStatus",
+            style = MaterialTheme.typography.bodySmall,
+            color = SyncoPalette.MutedInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun HostRoomCard(
+    isHosting: Boolean,
+    roomLink: String?,
+    onStartHost: () -> Unit,
+    onStopHost: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SyncoShapes.Card,
+        color = SyncoPalette.Surface,
+        border = SyncoPalette.InkBorder,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SyncoPalette.HostCoral)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Synco",
-                        style = MaterialTheme.typography.headlineLarge,
+                        text = "BROADCAST",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SyncoPalette.Ink,
+                    )
+                    Text(
+                        text = "HOST A ROOM",
+                        style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "$platformLabel • Audio: $engineStatus",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = SyncoPalette.Ink,
                     )
                 }
-                Spacer(modifier = Modifier.width(12.dp))
-                StatusPill(
-                    label = sessionState.label,
-                    active = sessionState.isActive
+                StickerBadge(
+                    text = if (isHosting) "LIVE" else "NO PASSCODE",
+                    backgroundColor = SyncoPalette.StickerYellow,
+                    rotationDegrees = 4f,
                 )
             }
 
-            // Session controls card
-            ElevatedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                )
+            HorizontalDivider(
+                thickness = SyncoPalette.DividerWidth,
+                color = SyncoPalette.Border,
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Listening Room",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Broadcast synced audio to nearby phones or join an active room.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        if (isHosting) {
-                            Button(
-                                onClick = onStopHost,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError
-                                )
-                            ) {
-                                Text(
-                                    text = "End Hosting",
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                        } else {
-                            Button(
-                                onClick = onStartHost,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Text(
-                                    text = "Host Room",
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                        }
-                        if (isListenerActive) {
-                            Button(
-                                onClick = onStopListener,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError
-                                )
-                            ) {
-                                Text(
-                                    text = "Leave Room",
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = onStartListener,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Text(
-                                    text = "Join Room",
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                        }
-                    }
-
-                    if (!roomLink.isNullOrBlank()) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Room Link",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-                                )
-                                Text(
-                                    text = roomLink,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Discovered nearby rooms
-            if (discoveredRooms.isNotEmpty()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier.padding(vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Nearby Rooms (${discoveredRooms.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
-                        )
-                        discoveredRooms.forEachIndexed { index, room ->
-                            if (index > 0) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 18.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onSelectRoom(room) }
-                                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = room,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text(
-                                    text = "Join",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Earbud latency trim card
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                Text(
+                    text = "Stream synced audio to nearby phones. Private ephemeral link when active.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SyncoPalette.MutedInk,
                 )
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
+
+                if (!roomLink.isNullOrBlank()) {
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        shape = SyncoShapes.InnerTile,
+                        color = SyncoPalette.HostCobaltSoft,
+                        border = SyncoPalette.InkBorder,
                     ) {
-                        Text(
-                            text = "Earbud Latency Trim",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                text = offsetLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                text = "ROOM LINK",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SyncoPalette.Ink,
+                            )
+                            Text(
+                                text = roomLink,
+                                style = SyncoMonoStyle,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                }
 
-                    Slider(
-                        value = earbudOffsetMs,
-                        onValueChange = ::updateOffset,
-                        valueRange = MIN_OFFSET_MS..MAX_OFFSET_MS,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "-500 ms",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "0 ms",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "+500 ms",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilledTonalButton(
-                            onClick = { updateOffset(earbudOffsetMs - NUDGE_STEP_MS) },
-                            enabled = earbudOffsetMs > MIN_OFFSET_MS,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text("-50 ms")
-                        }
-                        TextButton(
-                            onClick = { updateOffset(0f) },
-                            enabled = roundedOffset != 0,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text("Reset")
-                        }
-                        FilledTonalButton(
-                            onClick = { updateOffset(earbudOffsetMs + NUDGE_STEP_MS) },
-                            enabled = earbudOffsetMs < MAX_OFFSET_MS,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text("+50 ms")
-                        }
-                    }
-
+                Button(
+                    onClick = if (isHosting) onStopHost else onStartHost,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = SyncoShapes.Pill,
+                    border = SyncoPalette.InkBorder,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isHosting) SyncoPalette.DangerRed else SyncoPalette.HostCobalt,
+                        contentColor = SyncoPalette.PureWhite,
+                    ),
+                ) {
                     Text(
-                        text = "Cancel SBC/AAC/aptX/LDAC earbud delay differences per phone.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = if (isHosting) "End Hosting" else "Host Room",
+                        style = MaterialTheme.typography.labelLarge,
                     )
                 }
             }
@@ -404,51 +320,506 @@ fun SyncoScreen(
 }
 
 @Composable
+private fun JoinRoomCard(
+    isListenerActive: Boolean,
+    discoveredRooms: List<String>,
+    hostIpText: String,
+    onHostIpChange: (String) -> Unit,
+    manualInputExpanded: Boolean,
+    showToggle: Boolean,
+    onToggleManualInput: () -> Unit,
+    onSelectRoom: (String) -> Unit,
+    onStartListener: () -> Unit,
+    onStopListener: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SyncoShapes.Card,
+        color = SyncoPalette.Surface,
+        border = SyncoPalette.InkBorder,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SyncoPalette.JoinMint)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "LISTEN IN SYNC",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SyncoPalette.Ink,
+                    )
+                    Text(
+                        text = "JOIN A ROOM",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = SyncoPalette.Ink,
+                    )
+                }
+                StickerBadge(
+                    text = "LOCAL WI-FI",
+                    backgroundColor = SyncoPalette.JoinLavender,
+                    rotationDegrees = -4f,
+                )
+            }
+
+            HorizontalDivider(
+                thickness = SyncoPalette.DividerWidth,
+                color = SyncoPalette.Border,
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (discoveredRooms.isEmpty()) {
+                            "NEARBY ROOMS"
+                        } else {
+                            "NEARBY ROOMS (${discoveredRooms.size})"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SyncoPalette.Ink,
+                    )
+
+                    if (discoveredRooms.isEmpty()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = SyncoShapes.InnerTile,
+                            color = SyncoPalette.SurfaceSubtle,
+                            border = SyncoPalette.InkDividerBorder,
+                        ) {
+                            Text(
+                                text = "Scanning local Wi-Fi for active Synco rooms.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SyncoPalette.MutedInk,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            )
+                        }
+                    } else {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = SyncoShapes.InnerTile,
+                            color = SyncoPalette.PureWhite,
+                            border = SyncoPalette.InkBorder,
+                        ) {
+                            Column {
+                                discoveredRooms.forEachIndexed { index, room ->
+                                    if (index > 0) {
+                                        HorizontalDivider(color = SyncoPalette.Hairline)
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onSelectRoom(room) }
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(CircleShape)
+                                                    .background(SyncoPalette.JoinLavender)
+                                                    .border(SyncoPalette.InkBorder, CircleShape),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = "J",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SyncoPalette.Ink,
+                                                )
+                                            }
+                                            Text(
+                                                text = room,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = SyncoPalette.Ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Join",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = SyncoPalette.HostCobalt,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (showToggle) {
+                    TextButton(
+                        onClick = onToggleManualInput,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = if (manualInputExpanded) {
+                                "Hide host IP or synco:// link"
+                            } else {
+                                "Enter host IP or synco:// link"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = SyncoPalette.Ink,
+                        )
+                    }
+                }
+
+                if (manualInputExpanded) {
+                    OutlinedTextField(
+                        value = hostIpText,
+                        onValueChange = onHostIpChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = SyncoShapes.InnerTile,
+                        textStyle = SyncoMonoStyle,
+                        placeholder = {
+                            Text(
+                                text = "synco://host:port or 192.168.1.x",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SyncoPalette.MutedInk,
+                            )
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SyncoPalette.Ink,
+                            unfocusedBorderColor = SyncoPalette.Ink,
+                            focusedContainerColor = SyncoPalette.PureWhite,
+                            unfocusedContainerColor = SyncoPalette.PureWhite,
+                            cursorColor = SyncoPalette.HostCobalt,
+                            focusedTextColor = SyncoPalette.Ink,
+                            unfocusedTextColor = SyncoPalette.Ink,
+                        ),
+                    )
+                }
+
+                Button(
+                    onClick = if (isListenerActive) onStopListener else onStartListener,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = SyncoShapes.Pill,
+                    border = SyncoPalette.InkBorder,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isListenerActive) SyncoPalette.DangerRed else SyncoPalette.Ink,
+                        contentColor = if (isListenerActive) SyncoPalette.PureWhite else SyncoPalette.Surface,
+                    ),
+                ) {
+                    Text(
+                        text = if (isListenerActive) "Leave Room" else "Join Room",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EarbudTrimCard(
+    earbudOffsetMs: Float,
+    roundedOffset: Int,
+    offsetLabel: String,
+    isActive: Boolean,
+    onOffsetChange: (Float) -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SyncoShapes.Card,
+        color = SyncoPalette.Surface,
+        border = SyncoPalette.InkBorder,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    EqualizerAccent(active = isActive)
+                    Text(
+                        text = "Earbud Latency Trim",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = SyncoPalette.Ink,
+                    )
+                }
+                Surface(
+                    shape = SyncoShapes.Sticker,
+                    color = SyncoPalette.StickerYellow,
+                    border = SyncoPalette.InkBorder,
+                ) {
+                    Text(
+                        text = offsetLabel,
+                        style = SyncoMonoStyle,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            Slider(
+                value = earbudOffsetMs,
+                onValueChange = onOffsetChange,
+                valueRange = MIN_OFFSET_MS..MAX_OFFSET_MS,
+                modifier = Modifier.fillMaxWidth(),
+                colors = SliderDefaults.colors(
+                    thumbColor = SyncoPalette.Ink,
+                    activeTrackColor = SyncoPalette.HostCobalt,
+                    inactiveTrackColor = SyncoPalette.SurfaceSubtle,
+                ),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "-500 ms",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SyncoPalette.MutedInk,
+                )
+                Text(
+                    text = "0 ms",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SyncoPalette.MutedInk,
+                )
+                Text(
+                    text = "+500 ms",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SyncoPalette.MutedInk,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = { onOffsetChange(earbudOffsetMs - NUDGE_STEP_MS) },
+                    enabled = earbudOffsetMs > MIN_OFFSET_MS,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = SyncoShapes.Pill,
+                    border = SyncoPalette.InkBorder,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = SyncoPalette.PureWhite,
+                        contentColor = SyncoPalette.Ink,
+                    ),
+                ) {
+                    Text(
+                        text = "-50 ms",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                TextButton(
+                    onClick = { onOffsetChange(0f) },
+                    enabled = roundedOffset != 0,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = SyncoShapes.Pill,
+                ) {
+                    Text(
+                        text = "Reset",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (roundedOffset != 0) SyncoPalette.Ink else SyncoPalette.MutedInk,
+                    )
+                }
+                OutlinedButton(
+                    onClick = { onOffsetChange(earbudOffsetMs + NUDGE_STEP_MS) },
+                    enabled = earbudOffsetMs < MAX_OFFSET_MS,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = SyncoShapes.Pill,
+                    border = SyncoPalette.InkBorder,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = SyncoPalette.PureWhite,
+                        contentColor = SyncoPalette.Ink,
+                    ),
+                ) {
+                    Text(
+                        text = "+50 ms",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+
+            Text(
+                text = "Cancel SBC/AAC/aptX/LDAC earbud delay differences per phone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = SyncoPalette.MutedInk,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EqualizerAccent(
+    active: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val heights = remember { floatArrayOf(0.45f, 0.85f, 0.6f, 1f, 0.5f) }
+    val activeColor = if (active) SyncoPalette.HostCobalt else SyncoPalette.MutedInk
+
+    Canvas(
+        modifier = modifier.size(width = 26.dp, height = 20.dp),
+    ) {
+        val barCount = heights.size
+        val barWidth = 3.dp.toPx()
+        val gap = (size.width - barCount * barWidth) / (barCount - 1)
+        heights.forEachIndexed { index, ratio ->
+            val barHeight = size.height * ratio
+            val x = index * (barWidth + gap)
+            val y = (size.height - barHeight) / 2f
+            drawRoundRect(
+                color = if (index % 2 == 0) activeColor else SyncoPalette.Ink,
+                topLeft = Offset(x, y),
+                size = Size(barWidth, barHeight),
+                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StickerBadge(
+    text: String,
+    backgroundColor: Color,
+    rotationDegrees: Float,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.rotate(rotationDegrees),
+        shape = SyncoShapes.Sticker,
+        color = backgroundColor,
+        border = SyncoPalette.InkBorder,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = SyncoPalette.Ink,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
 private fun StatusPill(
     label: String,
     active: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
-    val containerColor = if (active) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val contentColor = if (active) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val dotColor = if (active) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outline
-    }
+    val containerColor = if (active) SyncoPalette.JoinMint else SyncoPalette.Surface
+    val dotColor = if (active) SyncoPalette.HostCobalt else SyncoPalette.MutedInk
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(50),
-        color = containerColor
+        shape = SyncoShapes.Pill,
+        color = containerColor,
+        border = SyncoPalette.InkBorder,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
                 modifier = Modifier
                     .size(8.dp)
                     .clip(CircleShape)
-                    .background(dotColor)
+                    .background(dotColor),
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
-                color = contentColor,
+                style = MaterialTheme.typography.labelSmall,
+                color = SyncoPalette.Ink,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+private fun FloatingPillNav(
+    selectedTab: DashboardTab,
+    onSelectTab: (DashboardTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(60.dp),
+        shape = SyncoShapes.Pill,
+        color = SyncoPalette.Surface,
+        border = SyncoPalette.InkBorder,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DashboardTab.entries.forEach { tab ->
+                val selected = tab == selectedTab
+                val chipColor = when {
+                    !selected -> Color.Transparent
+                    tab == DashboardTab.HOST -> SyncoPalette.HostCoral
+                    tab == DashboardTab.JOIN -> SyncoPalette.JoinMint
+                    else -> SyncoPalette.StickerYellow
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(chipColor)
+                        .then(
+                            if (selected) {
+                                Modifier.border(SyncoPalette.InkBorder, SyncoShapes.Pill)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable { onSelectTab(tab) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                        color = SyncoPalette.Ink,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
