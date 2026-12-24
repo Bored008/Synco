@@ -1,8 +1,6 @@
 package com.synco.service
 
 import android.app.Activity
-import android.app.Notification
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -15,11 +13,6 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import android.util.Log
-import androidx.core.app.NotificationCompat
-import com.synco.MainActivity
-import com.synco.SyncoApp
-import com.synco.audio.ExclusiveAudioFocusController
-import com.synco.audio.FocusGainState
 import com.synco.audio.NativeAudioBridge
 import com.synco.capture.AudioCaptureSource
 import com.synco.network.EphemeralHotspotManager
@@ -28,7 +21,6 @@ import com.synco.network.TcpControlServer
 import com.synco.network.UdpAudioTransport
 import com.synco.network.UdpSyncResponder
 import com.synco.protocol.ControlMessage
-import com.synco.protocol.HostLatencyTracker
 import com.synco.protocol.LatencyTelemetry
 import com.synco.protocol.RoomMember
 import com.synco.protocol.SessionState
@@ -59,26 +51,20 @@ class HostAudioService : Service() {
     )
 
     private val stateLock = Any()
-    private val remoteDjLock = Any()
-    private val remoteDjLatencyTracker = HostLatencyTracker()
     private val serversStarted = AtomicBoolean(false)
     private val opusUnavailableLogged = AtomicBoolean(false)
     private val audioSeq = AtomicInteger(0)
     private val clients = ConcurrentHashMap<String, ConnectedClient>()
     private val encodeBuffer = ByteArray(WireProtocol.MAX_UDP_PAYLOAD_BYTES - WireProtocol.AUDIO_HEADER_BYTES)
-    private val remoteDjPcmBuffer = FloatArray(WireProtocol.FRAME_SAMPLES * WireProtocol.CHANNELS)
     private val emptyPayload = ByteArray(0)
     private val roomId = UUID.randomUUID().toString().take(8)
-    private val remoteDjFocusController by lazy {
-        ExclusiveAudioFocusController(
-            context = this,
-            isActive = { serversStarted.get() && activeSourceId.isNotBlank() && remoteDjPlaybackActive },
-            isEnabled = { true },
-            onStateChanged = { focusState, shouldClearBuffer ->
-                applyRemoteDjFocusGain(focusState, shouldClearBuffer)
-            },
-        )
-    }
+    private val remoteDjRelay = RemoteDjRelay(
+        context = this,
+        isFocusActive = { serversStarted.get() && activeSourceId.isNotBlank() },
+        hasActiveSource = { activeSourceId.isNotBlank() },
+        onLatencyTelemetry = { _latencyTelemetry.value = it },
+        onPauseReason = { _pauseReason.value = it },
+    )
     @Volatile
     private var hostDisplayName: String = "Synco Host"
     @Volatile
@@ -103,14 +89,7 @@ class HostAudioService : Service() {
     @Volatile
     private var encoderInitialized = false
     @Volatile
-    private var remoteDjPlaybackActive = false
-    @Volatile
-    private var remoteDjDecoderInitialized = false
-    private var lastRemoteDjSeq: Int? = null
-    @Volatile
     private var activeSourceId: String = ""
-    @Volatile
-    private var lastRemoteDjPacketMs: Long = 0L
 
     private var tcpThread: Thread? = null
     private var syncThread: Thread? = null
@@ -193,7 +172,7 @@ class HostAudioService : Service() {
 
     private fun startForegroundNotification(hasProjection: Boolean): Boolean {
         val text = if (hasProjection) "Hosting Synco room (capturing audio)" else "Hosting Synco room"
-        val notification = buildNotification(text)
+        val notification = buildHostNotification(this, text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val fgsType = if (hasProjection) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
@@ -213,7 +192,7 @@ class HostAudioService : Service() {
                     runCatching {
                         startForeground(
                             NOTIFICATION_ID,
-                            buildNotification("Screen capture permission denied by system"),
+                            buildHostNotification(this, "Screen capture permission denied by system"),
                             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
                         )
                     }
@@ -330,8 +309,8 @@ class HostAudioService : Service() {
                         clients.remove(msg.clientId)
                         if (activeSourceId == msg.clientId) {
                             activeSourceId = ""
-                            lastRemoteDjPacketMs = 0L
-                            stopHostRemoteDjPlayback()
+                            remoteDjRelay.lastRemoteDjPacketMs = 0L
+                            remoteDjRelay.stopHostRemoteDjPlayback()
                         }
                         if (registeredClientId == msg.clientId) {
                             registeredClientId = null
@@ -352,8 +331,8 @@ class HostAudioService : Service() {
                         if (senderId != null && senderId == activeSourceId && msg.targetClientId.isBlank()) {
                             Log.i(TAG, "Active DJ $senderId declined/released DJ role; reverting to host")
                             activeSourceId = ""
-                            lastRemoteDjPacketMs = 0L
-                            stopHostRemoteDjPlayback()
+                            remoteDjRelay.lastRemoteDjPacketMs = 0L
+                            remoteDjRelay.stopHostRemoteDjPlayback()
                             broadcastRoomState()
                         }
                     }
@@ -372,8 +351,8 @@ class HostAudioService : Service() {
                 if (removed == null) {
                     if (activeSourceId == id) {
                         activeSourceId = ""
-                        lastRemoteDjPacketMs = 0L
-                        stopHostRemoteDjPlayback()
+                        remoteDjRelay.lastRemoteDjPacketMs = 0L
+                        remoteDjRelay.stopHostRemoteDjPlayback()
                     }
                     broadcastRoomState()
                 }
@@ -386,8 +365,8 @@ class HostAudioService : Service() {
         val targetId = rawTargetClientId?.trim().orEmpty()
         if (targetId.isEmpty() || targetId == "host" || targetId == "host-$roomId") {
             activeSourceId = ""
-            lastRemoteDjPacketMs = 0L
-            stopHostRemoteDjPlayback()
+            remoteDjRelay.lastRemoteDjPacketMs = 0L
+            remoteDjRelay.stopHostRemoteDjPlayback()
             broadcastRoomState()
             return
         }
@@ -396,8 +375,8 @@ class HostAudioService : Service() {
             return
         }
         activeSourceId = targetId
-        lastRemoteDjPacketMs = 0L
-        startHostRemoteDjPlayback()
+        remoteDjRelay.lastRemoteDjPacketMs = 0L
+        remoteDjRelay.startHostRemoteDjPlayback()
         broadcastRoomState()
     }
 
@@ -407,8 +386,8 @@ class HostAudioService : Service() {
         val removed = clients.remove(targetId)
         if (activeSourceId == targetId) {
             activeSourceId = ""
-            lastRemoteDjPacketMs = 0L
-            stopHostRemoteDjPlayback()
+            remoteDjRelay.lastRemoteDjPacketMs = 0L
+            remoteDjRelay.stopHostRemoteDjPlayback()
         }
         if (removed != null) {
             val kickJson = ControlMessage.Kick(
@@ -437,141 +416,6 @@ class HostAudioService : Service() {
         broadcastRoomState()
     }
 
-    private fun isRemoteDjStreaming(): Boolean {
-        val lastMs = lastRemoteDjPacketMs
-        return lastMs > 0L && (System.currentTimeMillis() - lastMs) <= REMOTE_DJ_ACTIVE_WINDOW_MS
-    }
-
-    private fun applyRemoteDjFocusGain(focusState: FocusGainState, shouldClearBuffer: Boolean) {
-        if (!remoteDjPlaybackActive) return
-        if (NativeAudioBridge.isAvailable()) {
-            if (shouldClearBuffer) {
-                NativeAudioBridge.nativeClearBuffer()
-            }
-            NativeAudioBridge.nativeSetGain(remoteDjFocusController.effectiveGain(1.0f))
-        }
-        _pauseReason.value = when (focusState) {
-            FocusGainState.MUTED -> PAUSE_REASON_OTHER_APP
-            FocusGainState.DUCKED, FocusGainState.FULL -> null
-        }
-    }
-
-    private fun startHostRemoteDjPlayback() {
-        synchronized(remoteDjLock) {
-            lastRemoteDjSeq = null
-            remoteDjLatencyTracker.reset()
-            _latencyTelemetry.value = LatencyTelemetry()
-            if (!NativeAudioBridge.isAvailable()) return
-            if (!remoteDjPlaybackActive) {
-                NativeAudioBridge.nativeStart()
-                remoteDjPlaybackActive = true
-            }
-            if (!remoteDjDecoderInitialized && NativeAudioBridge.nativeIsUsingOpus()) {
-                remoteDjDecoderInitialized = NativeAudioBridge.nativeInitDecoder(
-                    sampleRate = WireProtocol.SAMPLE_RATE,
-                    channels = WireProtocol.CHANNELS,
-                )
-            }
-        }
-        remoteDjFocusController.registerPlaybackCallbackIfNeeded()
-        remoteDjFocusController.requestFocus()
-    }
-
-    private fun stopHostRemoteDjPlayback() {
-        synchronized(remoteDjLock) {
-            lastRemoteDjSeq = null
-            remoteDjLatencyTracker.reset()
-            if (remoteDjPlaybackActive) {
-                remoteDjPlaybackActive = false
-                if (NativeAudioBridge.isAvailable()) {
-                    NativeAudioBridge.nativeStop()
-                }
-            }
-        }
-        remoteDjFocusController.release()
-        _pauseReason.value = null
-        _latencyTelemetry.value = LatencyTelemetry()
-    }
-
-    private fun enqueueRemoteDjPcm(totalFloats: Int) {
-        val buffered = NativeAudioBridge.nativeGetBufferedSamples()
-        if (buffered > MAX_REMOTE_DJ_BUFFERED_SAMPLES) {
-            NativeAudioBridge.nativeClearBuffer()
-            NativeAudioBridge.nativeSetDriftRatio(1.0)
-        } else {
-            val errorSamples = buffered - TARGET_REMOTE_DJ_BUFFERED_SAMPLES
-            val ratio = (1.0 + errorSamples * REMOTE_DJ_DRIFT_GAIN)
-                .coerceIn(REMOTE_DJ_MIN_DRIFT_RATIO, REMOTE_DJ_MAX_DRIFT_RATIO)
-            NativeAudioBridge.nativeSetDriftRatio(ratio)
-        }
-        NativeAudioBridge.nativeEnqueuePcm(remoteDjPcmBuffer, totalFloats)
-    }
-
-    private fun playRemoteDjPacketLocally(packet: UdpAudioTransport.AudioPacket) {
-        var needsFocusSetup = false
-        synchronized(remoteDjLock) {
-            if (activeSourceId.isBlank() || !NativeAudioBridge.isAvailable()) return
-            if (!remoteDjPlaybackActive) {
-                NativeAudioBridge.nativeStart()
-                remoteDjPlaybackActive = true
-                needsFocusSetup = true
-            }
-            if (!remoteDjDecoderInitialized && NativeAudioBridge.nativeIsUsingOpus()) {
-                remoteDjDecoderInitialized = NativeAudioBridge.nativeInitDecoder(
-                    sampleRate = WireProtocol.SAMPLE_RATE,
-                    channels = WireProtocol.CHANNELS,
-                )
-            }
-            if (!remoteDjDecoderInitialized) return
-
-            val header = packet.header
-            val prevSeq = lastRemoteDjSeq
-            lastRemoteDjSeq = header.seq
-
-            if (prevSeq != null) {
-                val gap = header.seq - prevSeq - 1
-                if (gap > 0 && NativeAudioBridge.nativeGetBufferedSamples() < PLC_SKIP_THRESHOLD_SAMPLES) {
-                    val plcCount = gap.coerceAtMost(MAX_PLC_FRAMES)
-                    repeat(plcCount) {
-                        val plcSamples = NativeAudioBridge.nativeDecodePlc(
-                            remoteDjPcmBuffer,
-                            WireProtocol.FRAME_SAMPLES,
-                        )
-                        if (plcSamples > 0) {
-                            val totalFloats = (plcSamples * WireProtocol.CHANNELS)
-                                .coerceAtMost(remoteDjPcmBuffer.size)
-                            enqueueRemoteDjPcm(totalFloats)
-                        }
-                    }
-                }
-            }
-
-            val isSilence = (header.flags.toInt() and WireProtocol.FLAG_SILENCE.toInt()) != 0
-            if (isSilence || packet.payload.isEmpty()) return
-
-            val frameSize = header.frameDurationSamples
-                .takeIf { it in 1..WireProtocol.FRAME_SAMPLES }
-                ?: WireProtocol.FRAME_SAMPLES
-
-            val decodedSamples = NativeAudioBridge.nativeDecode(
-                data = packet.payload,
-                length = packet.payload.size,
-                outPcm = remoteDjPcmBuffer,
-                frameSize = frameSize,
-                decodeFec = false,
-            )
-            if (decodedSamples <= 0) return
-
-            val totalFloats = (decodedSamples * WireProtocol.CHANNELS)
-                .coerceAtMost(remoteDjPcmBuffer.size)
-            enqueueRemoteDjPcm(totalFloats)
-        }
-        if (needsFocusSetup) {
-            remoteDjFocusController.registerPlaybackCallbackIfNeeded()
-            remoteDjFocusController.requestFocus()
-        }
-    }
-
     private fun runRemoteDjRelayLoop(transport: UdpAudioTransport) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         while (serversStarted.get()) {
@@ -588,16 +432,11 @@ class HostAudioService : Service() {
             val senderIp = packet.sender?.address ?: continue
             if (senderIp != djClient.audioTarget.address) continue
 
-            lastRemoteDjPacketMs = System.currentTimeMillis()
+            remoteDjRelay.lastRemoteDjPacketMs = System.currentTimeMillis()
             val isSilence = (packet.header.flags.toInt() and WireProtocol.FLAG_SILENCE.toInt()) != 0 ||
                 packet.payload.isEmpty()
-            val telemetryUpdate = synchronized(remoteDjLock) {
-                remoteDjLatencyTracker.recordPacket(System.nanoTime() / 1_000L, isSilence)
-            }
-            if (telemetryUpdate != null) {
-                _latencyTelemetry.value = telemetryUpdate
-            }
-            playRemoteDjPacketLocally(packet)
+            remoteDjRelay.recordPacket(System.nanoTime() / 1_000L, isSilence)
+            remoteDjRelay.playRemoteDjPacketLocally(packet)
 
             val targets = clients.values
                 .filter { it.info.clientId != djId }
@@ -627,7 +466,7 @@ class HostAudioService : Service() {
         }
         val currentSourceId = activeSourceId
         val isPlaying = if (currentSourceId.isNotBlank()) {
-            isRemoteDjStreaming()
+            remoteDjRelay.isRemoteDjStreaming()
         } else {
             captureSource?.isRunning == true
         }
@@ -785,7 +624,7 @@ class HostAudioService : Service() {
             runCatching { projection.unregisterCallback(projectionCallback) }
             runCatching { projection.stop() }
         }
-        if (releaseEncoder && NativeAudioBridge.isAvailable() && !remoteDjDecoderInitialized) {
+        if (releaseEncoder && NativeAudioBridge.isAvailable() && !remoteDjRelay.isDecoderInitialized) {
             NativeAudioBridge.nativeRelease()
         }
     }
@@ -829,9 +668,9 @@ class HostAudioService : Service() {
     private fun stop() {
         serversStarted.set(false)
         activeSourceId = ""
-        lastRemoteDjPacketMs = 0L
+        remoteDjRelay.lastRemoteDjPacketMs = 0L
         stopEphemeralHotspot()
-        stopHostRemoteDjPlayback()
+        remoteDjRelay.stopHostRemoteDjPlayback()
         stopCapture()
 
         val server: TcpControlServer?
@@ -872,14 +711,7 @@ class HostAudioService : Service() {
         joinQuietly(tThread)
         joinQuietly(sThread)
         joinQuietly(rThread)
-        val releaseDecoder = synchronized(remoteDjLock) {
-            val hadDecoder = remoteDjDecoderInitialized
-            remoteDjDecoderInitialized = false
-            hadDecoder
-        }
-        if (releaseDecoder && NativeAudioBridge.isAvailable()) {
-            NativeAudioBridge.nativeRelease()
-        }
+        remoteDjRelay.releaseDecoder()
         releaseLocks()
         _roomMembers.value = emptyList()
         if (_state.value !is SessionState.Error) {
@@ -962,35 +794,6 @@ class HostAudioService : Service() {
         wifiLock = null
     }
 
-    private fun buildNotification(text: String): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val openPending = PendingIntent.getActivity(
-            this,
-            0,
-            openIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val stopIntent = Intent(this, HostAudioService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPending = PendingIntent.getService(
-            this,
-            1,
-            stopIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        return NotificationCompat.Builder(this, SyncoApp.CHANNEL_AUDIO_SYNC)
-            .setContentTitle("Synco Host")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentIntent(openPending)
-            .setOngoing(true)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "End Room", stopPending)
-            .build()
-    }
-
     private fun Intent.extractProjectionData(): Intent? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             getParcelableExtra(EXTRA_MEDIA_PROJECTION_DATA, Intent::class.java)
@@ -1004,20 +807,6 @@ class HostAudioService : Service() {
         private const val TAG = "HostAudioService"
         private const val NOTIFICATION_ID = 1001
         private const val TARGET_PLAY_DELAY_US = 80_000L
-        private const val REMOTE_DJ_ACTIVE_WINDOW_MS = 1_500L
-        private const val MAX_PLC_FRAMES = 1
-        private const val TARGET_REMOTE_DJ_BUFFERED_MS = 25
-        private const val TARGET_REMOTE_DJ_BUFFERED_SAMPLES =
-            (WireProtocol.SAMPLE_RATE * TARGET_REMOTE_DJ_BUFFERED_MS / 1000) * WireProtocol.CHANNELS
-        private const val PLC_SKIP_THRESHOLD_SAMPLES =
-            WireProtocol.FRAME_SAMPLES * WireProtocol.CHANNELS * 2
-        private const val REMOTE_DJ_DRIFT_GAIN = 2e-6
-        private const val REMOTE_DJ_MIN_DRIFT_RATIO = 0.995
-        private const val REMOTE_DJ_MAX_DRIFT_RATIO = 1.005
-        private const val MAX_REMOTE_DJ_BUFFERED_MS = 100
-        private const val MAX_REMOTE_DJ_BUFFERED_SAMPLES =
-            (WireProtocol.SAMPLE_RATE * WireProtocol.CHANNELS * MAX_REMOTE_DJ_BUFFERED_MS) / 1000
-        private const val PAUSE_REASON_OTHER_APP = "Paused for another app"
 
         const val ACTION_START = "com.synco.service.host.ACTION_START"
         const val ACTION_STOP = "com.synco.service.host.ACTION_STOP"

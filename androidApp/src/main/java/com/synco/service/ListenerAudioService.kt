@@ -1,9 +1,6 @@
 package com.synco.service
 
 import android.app.Activity
-import android.app.Notification
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -11,8 +8,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
-import android.media.projection.MediaProjection
-import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -26,13 +21,9 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import android.util.Log
-import androidx.core.app.NotificationCompat
-import com.synco.MainActivity
-import com.synco.SyncoApp
 import com.synco.audio.ExclusiveAudioFocusController
 import com.synco.audio.FocusGainState
 import com.synco.audio.NativeAudioBridge
-import com.synco.capture.AudioCaptureSource
 import com.synco.network.TcpControlClient
 import com.synco.network.UdpAudioTransport
 import com.synco.network.UdpSyncClient
@@ -46,10 +37,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.IOException
-import java.net.InetSocketAddress
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 class ListenerAudioService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
@@ -118,23 +107,39 @@ class ListenerAudioService : Service() {
     private var kickedByHost: Boolean = false
     private val callbackLock = Any()
 
-    private val djLock = Any()
-    private val djAudioSeq = AtomicInteger(0)
-    private val djEncodeBuffer = ByteArray(WireProtocol.MAX_UDP_PAYLOAD_BYTES - WireProtocol.AUDIO_HEADER_BYTES)
-    private val djEmptyPayload = ByteArray(0)
-    @Volatile
-    private var djMediaProjection: MediaProjection? = null
-    @Volatile
-    private var djCaptureSource: AudioCaptureSource? = null
-    @Volatile
-    private var djTransport: UdpAudioTransport? = null
-    @Volatile
-    private var djEncoderInitialized: Boolean = false
-    private val djProjectionCallback = object : MediaProjection.Callback() {
-        override fun onStop() {
-            Log.i(TAG, "DJ MediaProjection stopped by system")
-            stopDjCapture()
-        }
+    private val djUplink by lazy {
+        DjUplinkController(
+            context = this,
+            mainHandler = mainHandler,
+            isSessionRunning = { running.get() },
+            getCurrentHostIp = { currentHostIp },
+            getBoundNetwork = { boundNetwork },
+            onInviteCleared = { _djInvited.value = false },
+            onStartForegroundForDj = { startForegroundForDjCapture() },
+            onRestoreListenerNotification = { restoreListenerNotificationIfRunning() },
+            onDjCaptureStarted = {
+                mutedByDjSharing.set(true)
+                _djInvited.value = false
+                _isDjSharing.value = true
+                applyEffectiveGain()
+            },
+            onDjCaptureStopped = {
+                val wasMutedForDj = mutedByDjSharing.getAndSet(false)
+                val wasSharing = _isDjSharing.value || wasMutedForDj
+                _isDjSharing.value = false
+                if (wasSharing) {
+                    if (NativeAudioBridge.isAvailable()) {
+                        NativeAudioBridge.nativeClearBuffer()
+                    }
+                    if (running.get() && exclusiveAudio) {
+                        focusController.registerPlaybackCallbackIfNeeded()
+                        focusController.requestFocus()
+                    }
+                    applyEffectiveGain()
+                    restoreListenerNotificationIfRunning()
+                }
+            },
+        )
     }
 
     private var controlThread: Thread? = null
@@ -205,12 +210,12 @@ class ListenerAudioService : Service() {
                     Activity.RESULT_CANCELED,
                 )
                 val projectionData = intent.extractDjProjectionData()
-                startDjCapture(resultCode, projectionData)
+                djUplink.startDjCapture(resultCode, projectionData)
                 return START_NOT_STICKY
             }
             ACTION_STOP_DJ_CAPTURE -> {
-                cancelDjInviteNotification()
-                stopDjCapture()
+                cancelDjInviteNotification(this)
+                djUplink.stopDjCapture()
                 return START_NOT_STICKY
             }
             ACTION_DECLINE_DJ_INVITE -> {
@@ -287,15 +292,15 @@ class ListenerAudioService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun startForegroundWithNotification(text: String) {
-        val notification = buildNotification(text)
+        val notification = buildListenerNotification(this, text, sharingDj = _isDjSharing.value)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
-                NOTIFICATION_ID,
+                LISTENER_NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             )
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            startForeground(LISTENER_NOTIFICATION_ID, notification)
         }
     }
 
@@ -498,8 +503,8 @@ class ListenerAudioService : Service() {
         preserveError: Boolean = false,
     ) {
         running.set(false)
-        stopDjCapture()
-        cancelDjInviteNotification()
+        djUplink.stopDjCapture()
+        cancelDjInviteNotification(this)
         focusController.release()
         mutedByNoisy.set(false)
         mutedByDjSharing.set(false)
@@ -639,14 +644,14 @@ class ListenerAudioService : Service() {
                                     val wasInvited = _djInvited.value
                                     _djInvited.value = true
                                     if (!wasInvited) {
-                                        showDjInviteNotification(effectiveHostName)
+                                        showDjInviteNotification(this, effectiveHostName)
                                     }
                                 }
                             } else {
                                 _djInvited.value = false
-                                cancelDjInviteNotification()
-                                if (_isDjSharing.value || djCaptureSource != null) {
-                                    stopDjCapture()
+                                cancelDjInviteNotification(this)
+                                if (_isDjSharing.value || djUplink.isCapturing) {
+                                    djUplink.stopDjCapture()
                                 }
                             }
                         }
@@ -654,12 +659,12 @@ class ListenerAudioService : Service() {
                             if (msg.clientId.isBlank() || msg.clientId == clientId) {
                                 kickedByHost = true
                                 _djInvited.value = false
-                                cancelDjInviteNotification()
+                                cancelDjInviteNotification(this)
                                 _state.value = SessionState.Error(
                                     msg.reason.ifBlank { "Removed by host" }
                                 )
                                 running.set(false)
-                                stopDjCapture()
+                                djUplink.stopDjCapture()
                                 mainHandler.post {
                                     stopSession(preserveError = true)
                                     stopSelf()
@@ -842,167 +847,6 @@ class ListenerAudioService : Service() {
         }, "Synco-ListenerDelay").start()
     }
 
-    private fun startDjCapture(resultCode: Int, data: Intent?) {
-        if (!running.get()) {
-            Log.w(TAG, "Ignoring ACTION_START_DJ_CAPTURE while listener session is not running")
-            return
-        }
-        val hostIp = currentHostIp.takeIf { it.isNotBlank() } ?: run {
-            Log.w(TAG, "Ignoring ACTION_START_DJ_CAPTURE: missing host IP")
-            return
-        }
-        if (resultCode != Activity.RESULT_OK || data == null) {
-            Log.w(TAG, "DJ MediaProjection denied or missing data")
-            _djInvited.value = false
-            return
-        }
-
-        stopDjCapture()
-        startForegroundForDjCapture()
-
-        val projectionManager = getSystemService(MediaProjectionManager::class.java)
-        val projection = try {
-            projectionManager.getMediaProjection(resultCode, data)
-        } catch (e: SecurityException) {
-            Log.e(TAG, "Unable to obtain MediaProjection for DJ capture", e)
-            restoreListenerNotificationIfRunning()
-            return
-        } ?: run {
-            restoreListenerNotificationIfRunning()
-            return
-        }
-
-        val transport = try {
-            UdpAudioTransport(0, network = boundNetwork)
-        } catch (e: IOException) {
-            Log.e(TAG, "Failed to bind UDP transport for DJ uplink", e)
-            runCatching { projection.stop() }
-            restoreListenerNotificationIfRunning()
-            return
-        }
-
-        // OpusCodec keeps separate encoder_ and decoder_ guarded by gOpusMutex,
-        // so initializing the encoder here does not affect active listener decoding.
-        val opusReady = NativeAudioBridge.isAvailable() &&
-            NativeAudioBridge.nativeIsUsingOpus() &&
-            NativeAudioBridge.nativeInitEncoder(
-                sampleRate = WireProtocol.SAMPLE_RATE,
-                channels = WireProtocol.CHANNELS,
-                bitrate = ControlMessage.DEFAULT_OPUS_BITRATE,
-            )
-        if (!opusReady) {
-            Log.w(TAG, "Opus encoder unavailable for DJ capture; sending silence headers")
-        }
-
-        val hostTarget = InetSocketAddress(hostIp, WireProtocol.AUDIO_PORT)
-        projection.registerCallback(djProjectionCallback, mainHandler)
-
-        val source = AudioCaptureSource(projection) { pcm, isSilent ->
-            onDjCapturedFrame(pcm, isSilent, hostTarget)
-        }
-
-        synchronized(djLock) {
-            djMediaProjection = projection
-            djTransport = transport
-            djEncoderInitialized = opusReady
-            djCaptureSource = source
-        }
-
-        mutedByDjSharing.set(true)
-        _djInvited.value = false
-        _isDjSharing.value = true
-        applyEffectiveGain()
-
-        if (!source.start()) {
-            Log.e(TAG, "Failed to start AudioCaptureSource for DJ uplink")
-            stopDjCapture()
-        }
-    }
-
-    private fun onDjCapturedFrame(
-        pcm: FloatArray,
-        isSilent: Boolean,
-        target: InetSocketAddress,
-    ) {
-        val transport = djTransport ?: return
-        val seq = djAudioSeq.getAndIncrement()
-        val timestampUs = System.nanoTime() / 1_000L
-        val usingOpus = djEncoderInitialized &&
-            NativeAudioBridge.isAvailable() &&
-            NativeAudioBridge.nativeIsUsingOpus()
-
-        if (!usingOpus || isSilent) {
-            val header = WireProtocol.AudioHeader(
-                flags = WireProtocol.FLAG_SILENCE,
-                seq = seq,
-                targetPlayTimeUs = timestampUs,
-                payloadLen = 0,
-                frameDurationSamples = WireProtocol.FRAME_SAMPLES,
-            )
-            runCatching { transport.send(header, djEmptyPayload, target, 0) }
-            return
-        }
-
-        val encodedLen = NativeAudioBridge.nativeEncode(pcm, WireProtocol.FRAME_SAMPLES, djEncodeBuffer)
-        if (encodedLen <= 0 || encodedLen > djEncodeBuffer.size) {
-            val header = WireProtocol.AudioHeader(
-                flags = WireProtocol.FLAG_SILENCE,
-                seq = seq,
-                targetPlayTimeUs = timestampUs,
-                payloadLen = 0,
-                frameDurationSamples = WireProtocol.FRAME_SAMPLES,
-            )
-            runCatching { transport.send(header, djEmptyPayload, target, 0) }
-            return
-        }
-
-        val header = WireProtocol.AudioHeader(
-            flags = 0,
-            seq = seq,
-            targetPlayTimeUs = timestampUs,
-            payloadLen = encodedLen,
-            frameDurationSamples = WireProtocol.FRAME_SAMPLES,
-        )
-        runCatching { transport.send(header, djEncodeBuffer, target, encodedLen) }
-    }
-
-    private fun stopDjCapture() {
-        val source: AudioCaptureSource?
-        val projection: MediaProjection?
-        val transport: UdpAudioTransport?
-        synchronized(djLock) {
-            source = djCaptureSource
-            djCaptureSource = null
-            projection = djMediaProjection
-            djMediaProjection = null
-            transport = djTransport
-            djTransport = null
-            djEncoderInitialized = false
-        }
-
-        source?.stop()
-        if (projection != null) {
-            runCatching { projection.unregisterCallback(djProjectionCallback) }
-            runCatching { projection.stop() }
-        }
-        runCatching { transport?.close() }
-
-        val wasMutedForDj = mutedByDjSharing.getAndSet(false)
-        val wasSharing = _isDjSharing.value || wasMutedForDj
-        _isDjSharing.value = false
-        if (wasSharing) {
-            if (NativeAudioBridge.isAvailable()) {
-                NativeAudioBridge.nativeClearBuffer()
-            }
-            if (running.get() && exclusiveAudio) {
-                focusController.registerPlaybackCallbackIfNeeded()
-                focusController.requestFocus()
-            }
-            applyEffectiveGain()
-            restoreListenerNotificationIfRunning()
-        }
-    }
-
     private fun sendDjDeclineToHost() {
         val client = controlClient ?: return
         if (!client.isConnected) return
@@ -1016,62 +860,20 @@ class ListenerAudioService : Service() {
 
     private fun declineDjInvite() {
         _djInvited.value = false
-        cancelDjInviteNotification()
-        if (_isDjSharing.value || djCaptureSource != null) {
-            stopDjCapture()
+        cancelDjInviteNotification(this)
+        if (_isDjSharing.value || djUplink.isCapturing) {
+            djUplink.stopDjCapture()
         }
         sendDjDeclineToHost()
     }
 
-    private fun showDjInviteNotification(hostName: String) {
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        val acceptIntent = Intent(this, MainActivity::class.java).apply {
-            action = ACTION_ACCEPT_DJ_INVITE
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
-        }
-        val acceptPending = PendingIntent.getActivity(
-            this,
-            20,
-            acceptIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val rejectIntent = Intent(this, ListenerAudioService::class.java).apply {
-            action = ACTION_DECLINE_DJ_INVITE
-        }
-        val rejectPending = PendingIntent.getService(
-            this,
-            21,
-            rejectIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val caller = hostName.ifBlank { "Host" }
-        val notification = NotificationCompat.Builder(this, SyncoApp.CHANNEL_DJ_INVITE)
-            .setContentTitle("$caller made you the DJ")
-            .setContentText("Share your phone's audio with the room?")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setAutoCancel(true)
-            .setContentIntent(acceptPending)
-            .addAction(android.R.drawable.ic_media_play, "Share Audio", acceptPending)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Reject", rejectPending)
-            .build()
-        runCatching { manager.notify(NOTIFICATION_ID_DJ_INVITE, notification) }
-    }
-
-    private fun cancelDjInviteNotification() {
-        runCatching {
-            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID_DJ_INVITE)
-        }
-    }
-
     private fun startForegroundForDjCapture() {
-        cancelDjInviteNotification()
-        val notification = buildNotification("Sharing your audio as DJ", sharingDj = true)
+        cancelDjInviteNotification(this)
+        val notification = buildListenerNotification(this, "Sharing your audio as DJ", sharingDj = true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 startForeground(
-                    NOTIFICATION_ID,
+                    LISTENER_NOTIFICATION_ID,
                     notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
@@ -1080,7 +882,7 @@ class ListenerAudioService : Service() {
                 Log.w(TAG, "Failed to elevate foreground service type for DJ capture", it)
             }
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            startForeground(LISTENER_NOTIFICATION_ID, notification)
         }
     }
 
@@ -1171,47 +973,6 @@ class ListenerAudioService : Service() {
         wifiLock = null
     }
 
-    private fun buildNotification(text: String, sharingDj: Boolean = _isDjSharing.value): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val openPending = PendingIntent.getActivity(
-            this,
-            10,
-            openIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val leaveIntent = Intent(this, ListenerAudioService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val leavePending = PendingIntent.getService(
-            this,
-            11,
-            leaveIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val builder = NotificationCompat.Builder(this, SyncoApp.CHANNEL_AUDIO_SYNC)
-            .setContentTitle("Synco Listener")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentIntent(openPending)
-            .setOngoing(true)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Leave Room", leavePending)
-        if (sharingDj) {
-            val stopShareIntent = Intent(this, ListenerAudioService::class.java).apply {
-                action = ACTION_STOP_DJ_CAPTURE
-            }
-            val stopSharePending = PendingIntent.getService(
-                this,
-                12,
-                stopShareIntent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            builder.addAction(android.R.drawable.ic_media_pause, "Stop Sharing", stopSharePending)
-        }
-        return builder.build()
-    }
-
     companion object {
         const val ACTION_START = "com.synco.action.LISTENER_START"
         const val ACTION_STOP = "com.synco.action.LISTENER_STOP"
@@ -1256,8 +1017,6 @@ class ListenerAudioService : Service() {
         val localClientId: StateFlow<String> = _localClientId.asStateFlow()
 
         private const val TAG = "ListenerAudioService"
-        private const val NOTIFICATION_ID = 1002
-        private const val NOTIFICATION_ID_DJ_INVITE = 1003
         private const val PAUSE_REASON_OTHER_APP = "Paused for another app"
         private const val PAUSE_REASON_DISCONNECTED = "Muted: headset disconnected"
         private const val SYNC_RETRY_MS = 250L

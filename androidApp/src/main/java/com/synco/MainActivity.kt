@@ -2,7 +2,6 @@ package com.synco
 
 import android.Manifest
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionConfig
@@ -14,40 +13,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.journeyapps.barcodescanner.ScanContract
@@ -75,19 +55,6 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 
 class MainActivity : ComponentActivity() {
-    private companion object {
-        const val PREFS_NAME = "synco_prefs"
-        const val KEY_LAST_HOST = "last_room_host"
-        const val KEY_LAST_NAME = "last_room_name"
-        const val KEY_LAST_SSID = "last_room_ssid"
-        const val KEY_LAST_PASSPHRASE = "last_room_passphrase"
-        const val KEY_LAST_SECURITY = "last_room_security"
-        const val KEY_PROFILE_NAME = "profile_name"
-        const val KEY_PROFILE_AVATAR_ID = "profile_avatar_id"
-        const val KEY_EXCLUSIVE_AUDIO = "exclusive_audio"
-        const val KEY_PAUSE_ON_DISCONNECT = "pause_on_disconnect"
-    }
-
     private enum class PendingAction {
         NONE,
         HOST,
@@ -124,6 +91,7 @@ class MainActivity : ComponentActivity() {
     private var updateError by mutableStateOf<String?>(null)
 
     private lateinit var nsdDiscovery: NsdDiscovery
+    private lateinit var prefs: SyncoPrefs
 
     private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
         val contents = result.contents?.trim().orEmpty()
@@ -248,7 +216,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         nsdDiscovery = NsdDiscovery(applicationContext)
-        lastRoom = loadLastRoom()
+        prefs = SyncoPrefs(this)
+        lastRoom = prefs.loadLastRoom()
         loadProfile()
         loadAudioSettings()
         checkForAppUpdate()
@@ -402,160 +371,16 @@ class MainActivity : ComponentActivity() {
                     }
 
                     availableUpdate?.let { update ->
-                        val dialogContainer = Color(0xFFFCFBF7)
-                        val dialogInk = Color(0xFF1B1F27)
-                        val dialogAccent = Color(0xFF2D55D6)
-                        val versionLabel = update.version.ifBlank { update.shortSha }
-
-                        AlertDialog(
-                            onDismissRequest = {
-                                if (!updateDownloading) {
-                                    availableUpdate = null
-                                    updateError = null
-                                }
+                        UpdateDialog(
+                            update = update,
+                            downloading = updateDownloading,
+                            progress = updateProgress,
+                            error = updateError,
+                            onDismiss = {
+                                availableUpdate = null
+                                updateError = null
                             },
-                            containerColor = dialogContainer,
-                            titleContentColor = dialogInk,
-                            textContentColor = dialogInk,
-                            shape = RoundedCornerShape(20.dp),
-                            title = {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = "Update available · $versionLabel",
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = dialogInk,
-                                    )
-                                    Surface(
-                                        color = dialogInk.copy(alpha = 0.08f),
-                                        shape = RoundedCornerShape(6.dp),
-                                    ) {
-                                        Text(
-                                            text = update.formattedSizeMb,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = dialogInk.copy(alpha = 0.78f),
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                }
-                            },
-                            text = {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(max = 360.dp)
-                                            .verticalScroll(rememberScrollState()),
-                                    ) {
-                                        Text(
-                                            text = "What's new",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = dialogAccent,
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = update.releaseNotes.ifBlank {
-                                                "Bug fixes and performance improvements."
-                                            },
-                                            fontSize = 13.sp,
-                                            lineHeight = 19.sp,
-                                            color = dialogInk,
-                                        )
-                                        if (update.previousReleases.isNotEmpty()) {
-                                            Spacer(modifier = Modifier.height(14.dp))
-                                            HorizontalDivider(
-                                                thickness = 1.dp,
-                                                color = dialogInk.copy(alpha = 0.14f),
-                                            )
-                                            Spacer(modifier = Modifier.height(10.dp))
-                                            Text(
-                                                text = "Previous versions",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = dialogInk.copy(alpha = 0.6f),
-                                            )
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            update.previousReleases.forEachIndexed { index, entry ->
-                                                if (index > 0) {
-                                                    HorizontalDivider(
-                                                        thickness = 1.dp,
-                                                        color = dialogInk.copy(alpha = 0.12f),
-                                                        modifier = Modifier.padding(vertical = 8.dp),
-                                                    )
-                                                }
-                                                Text(
-                                                    text = entry.version,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = dialogInk,
-                                                )
-                                                if (entry.notes.isNotBlank()) {
-                                                    Text(
-                                                        text = entry.notes,
-                                                        fontSize = 12.sp,
-                                                        lineHeight = 17.sp,
-                                                        color = dialogInk.copy(alpha = 0.78f),
-                                                        modifier = Modifier.padding(top = 2.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if (updateDownloading) {
-                                        LinearProgressIndicator(
-                                            progress = { updateProgress / 100f },
-                                            color = dialogAccent,
-                                            trackColor = dialogInk.copy(alpha = 0.12f),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 12.dp),
-                                        )
-                                        Text(
-                                            text = "Downloading... $updateProgress%",
-                                            fontSize = 12.sp,
-                                            color = dialogInk.copy(alpha = 0.75f),
-                                            modifier = Modifier.padding(top = 6.dp),
-                                        )
-                                    }
-                                    updateError?.let { message ->
-                                        Text(
-                                            text = message,
-                                            color = MaterialTheme.colorScheme.error,
-                                            fontSize = 12.sp,
-                                            modifier = Modifier.padding(top = 8.dp),
-                                        )
-                                    }
-                                }
-                            },
-                            confirmButton = {
-                                Button(
-                                    enabled = !updateDownloading,
-                                    onClick = { startAppUpdate(update) },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = dialogAccent,
-                                        contentColor = Color.White,
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Text(if (updateDownloading) "Downloading..." else "Update")
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(
-                                    enabled = !updateDownloading,
-                                    onClick = {
-                                        availableUpdate = null
-                                        updateError = null
-                                    },
-                                    colors = ButtonDefaults.textButtonColors(
-                                        contentColor = dialogInk.copy(alpha = 0.75f),
-                                    ),
-                                ) {
-                                    Text("Later")
-                                }
-                            },
+                            onConfirmUpdate = { startAppUpdate(update) },
                         )
                     }
                 }
@@ -725,64 +550,32 @@ class MainActivity : ComponentActivity() {
 
     private fun saveLastRoom(room: RoomLink) {
         lastRoom = room
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_LAST_HOST, room.host)
-            .putString(KEY_LAST_NAME, room.name)
-            .putString(KEY_LAST_SSID, room.ssid)
-            .putString(KEY_LAST_PASSPHRASE, room.passphrase)
-            .putString(KEY_LAST_SECURITY, room.security)
-            .apply()
-    }
-
-    private fun loadLastRoom(): RoomLink? {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val host = prefs.getString(KEY_LAST_HOST, null)?.takeIf { it.isNotBlank() } ?: return null
-        return RoomLink(
-            host = host,
-            port = WireProtocol.CONTROL_PORT,
-            name = prefs.getString(KEY_LAST_NAME, "").orEmpty(),
-            ssid = prefs.getString(KEY_LAST_SSID, "").orEmpty(),
-            passphrase = prefs.getString(KEY_LAST_PASSPHRASE, "").orEmpty(),
-            security = prefs.getString(KEY_LAST_SECURITY, "").orEmpty(),
-        )
+        prefs.saveLastRoom(room)
     }
 
     private fun loadProfile() {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        profileName = prefs.getString(KEY_PROFILE_NAME, "Synco User")
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: "Synco User"
-        profileAvatarId = prefs.getInt(KEY_PROFILE_AVATAR_ID, 0)
+        val profile = prefs.loadProfile()
+        profileName = profile.name
+        profileAvatarId = profile.avatarId
     }
 
     private fun saveProfile(name: String, avatarId: Int) {
-        val cleaned = name.trim().ifBlank { "Synco User" }
-        profileName = cleaned
-        profileAvatarId = avatarId
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_PROFILE_NAME, cleaned)
-            .putInt(KEY_PROFILE_AVATAR_ID, avatarId)
-            .apply()
+        val saved = prefs.saveProfile(name, avatarId)
+        profileName = saved.name
+        profileAvatarId = saved.avatarId
         if (sessionState.isHosting) {
             roomLink = buildRoomLink(currentRoomName(), ephemeralHotspotState)
         }
     }
 
     private fun loadAudioSettings() {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        exclusiveAudio = prefs.getBoolean(KEY_EXCLUSIVE_AUDIO, true)
-        pauseOnDisconnect = prefs.getBoolean(KEY_PAUSE_ON_DISCONNECT, true)
+        val settings = prefs.loadAudioSettings()
+        exclusiveAudio = settings.exclusiveAudio
+        pauseOnDisconnect = settings.pauseOnDisconnect
     }
 
     private fun saveAudioSettings() {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_EXCLUSIVE_AUDIO, exclusiveAudio)
-            .putBoolean(KEY_PAUSE_ON_DISCONNECT, pauseOnDisconnect)
-            .apply()
+        prefs.saveAudioSettings(exclusiveAudio, pauseOnDisconnect)
     }
 
     private fun onExclusiveAudioChanged(enabled: Boolean) {
