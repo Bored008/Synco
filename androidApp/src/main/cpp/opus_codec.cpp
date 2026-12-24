@@ -29,15 +29,14 @@ bool OpusCodec::initEncoder(int32_t sampleRate, int32_t channels, int32_t bitrat
     }
 
     int err = OPUS_OK;
-    OpusEncoder* enc = opus_encoder_create(sampleRate, channels, OPUS_APPLICATION_AUDIO, &err);
+    OpusEncoder* enc = opus_encoder_create(sampleRate, channels, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &err);
     if (err != OPUS_OK || !enc) {
         return false;
     }
 
     opus_encoder_ctl(enc, OPUS_SET_BITRATE(bitrate));
-    opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(1));
-    opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(5));
-    opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(5));
+    opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(0));
+    opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(3));
     opus_encoder_ctl(enc, OPUS_SET_DTX(0));
 
     encoder_ = enc;

@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.synco.SyncoApp
@@ -481,8 +482,15 @@ class HostAudioService : Service() {
     }
 
     private fun enqueueRemoteDjPcm(totalFloats: Int) {
-        if (NativeAudioBridge.nativeGetBufferedSamples() > MAX_REMOTE_DJ_BUFFERED_SAMPLES) {
+        val buffered = NativeAudioBridge.nativeGetBufferedSamples()
+        if (buffered > MAX_REMOTE_DJ_BUFFERED_SAMPLES) {
             NativeAudioBridge.nativeClearBuffer()
+            NativeAudioBridge.nativeSetDriftRatio(1.0)
+        } else {
+            val errorSamples = buffered - TARGET_REMOTE_DJ_BUFFERED_SAMPLES
+            val ratio = (1.0 + errorSamples * REMOTE_DJ_DRIFT_GAIN)
+                .coerceIn(REMOTE_DJ_MIN_DRIFT_RATIO, REMOTE_DJ_MAX_DRIFT_RATIO)
+            NativeAudioBridge.nativeSetDriftRatio(ratio)
         }
         NativeAudioBridge.nativeEnqueuePcm(remoteDjPcmBuffer, totalFloats)
     }
@@ -510,7 +518,7 @@ class HostAudioService : Service() {
 
             if (prevSeq != null) {
                 val gap = header.seq - prevSeq - 1
-                if (gap > 0) {
+                if (gap > 0 && NativeAudioBridge.nativeGetBufferedSamples() < PLC_SKIP_THRESHOLD_SAMPLES) {
                     val plcCount = gap.coerceAtMost(MAX_PLC_FRAMES)
                     repeat(plcCount) {
                         val plcSamples = NativeAudioBridge.nativeDecodePlc(
@@ -553,6 +561,7 @@ class HostAudioService : Service() {
     }
 
     private fun runRemoteDjRelayLoop(transport: UdpAudioTransport) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         while (serversStarted.get()) {
             val packet = try {
                 transport.receive()
@@ -963,7 +972,15 @@ class HostAudioService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val TARGET_PLAY_DELAY_US = 80_000L
         private const val REMOTE_DJ_ACTIVE_WINDOW_MS = 1_500L
-        private const val MAX_PLC_FRAMES = 4
+        private const val MAX_PLC_FRAMES = 1
+        private const val TARGET_REMOTE_DJ_BUFFERED_MS = 25
+        private const val TARGET_REMOTE_DJ_BUFFERED_SAMPLES =
+            (WireProtocol.SAMPLE_RATE * TARGET_REMOTE_DJ_BUFFERED_MS / 1000) * WireProtocol.CHANNELS
+        private const val PLC_SKIP_THRESHOLD_SAMPLES =
+            WireProtocol.FRAME_SAMPLES * WireProtocol.CHANNELS * 2
+        private const val REMOTE_DJ_DRIFT_GAIN = 2e-6
+        private const val REMOTE_DJ_MIN_DRIFT_RATIO = 0.995
+        private const val REMOTE_DJ_MAX_DRIFT_RATIO = 1.005
         private const val MAX_REMOTE_DJ_BUFFERED_MS = 100
         private const val MAX_REMOTE_DJ_BUFFERED_SAMPLES =
             (WireProtocol.SAMPLE_RATE * WireProtocol.CHANNELS * MAX_REMOTE_DJ_BUFFERED_MS) / 1000

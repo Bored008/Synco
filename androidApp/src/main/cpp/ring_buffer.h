@@ -46,6 +46,25 @@ public:
         return toRead;
     }
 
+    size_t peek(float* dst, size_t count) const noexcept {
+        const size_t r = readIndex_.load(std::memory_order_relaxed);
+        const size_t w = writeIndex_.load(std::memory_order_acquire);
+        const size_t avail = w - r;
+        const size_t toRead = std::min(count, avail);
+
+        for (size_t i = 0; i < toRead; ++i) {
+            dst[i] = buffer_[(r + i) & mask_];
+        }
+        return toRead;
+    }
+
+    void discard(size_t count) noexcept {
+        const size_t r = readIndex_.load(std::memory_order_relaxed);
+        const size_t w = writeIndex_.load(std::memory_order_acquire);
+        const size_t toDiscard = std::min(count, w - r);
+        readIndex_.store(r + toDiscard, std::memory_order_release);
+    }
+
     size_t availableRead() const noexcept {
         return writeIndex_.load(std::memory_order_acquire) -
                readIndex_.load(std::memory_order_relaxed);

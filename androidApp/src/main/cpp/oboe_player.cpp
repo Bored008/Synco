@@ -30,16 +30,27 @@ bool OboePlayer::start() {
     oboe::AudioStreamBuilder builder;
     builder.setDirection(oboe::Direction::Output)
         ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-        ->setSharingMode(oboe::SharingMode::Shared)
+        ->setSharingMode(oboe::SharingMode::Exclusive)
+        ->setUsage(oboe::Usage::Game)
         ->setFormat(oboe::AudioFormat::Float)
         ->setChannelCount(kChannels)
         ->setSampleRate(kSampleRate)
         ->setDataCallback(this);
 
-    const oboe::Result result = builder.openStream(stream_);
+    oboe::Result result = builder.openStream(stream_);
+    if (result != oboe::Result::OK || !stream_) {
+        LOGI("Exclusive Oboe open failed (%s); falling back to Shared", oboe::convertToText(result));
+        builder.setSharingMode(oboe::SharingMode::Shared);
+        result = builder.openStream(stream_);
+    }
     if (result != oboe::Result::OK || !stream_) {
         LOGE("Failed to open Oboe stream: %s", oboe::convertToText(result));
         return false;
+    }
+
+    const int32_t framesPerBurst = stream_->getFramesPerBurst();
+    if (framesPerBurst > 0) {
+        stream_->setBufferSizeInFrames(framesPerBurst * 2);
     }
 
     const oboe::Result startResult = stream_->requestStart();
@@ -49,7 +60,13 @@ bool OboePlayer::start() {
         return false;
     }
 
-    LOGI("Oboe stream started (%d Hz, %d ch)", stream_->getSampleRate(), stream_->getChannelCount());
+    LOGI("Oboe stream started (%d Hz, %d ch, api=%s, sharing=%s, burst=%d, buf=%d)",
+         stream_->getSampleRate(),
+         stream_->getChannelCount(),
+         oboe::convertToText(stream_->getAudioApi()),
+         oboe::convertToText(stream_->getSharingMode()),
+         framesPerBurst,
+         stream_->getBufferSizeInFrames());
     return true;
 }
 
@@ -81,8 +98,7 @@ void OboePlayer::setGain(float gain) {
 }
 
 void OboePlayer::clearBuffer() {
-    ringBuffer_.reset();
-    resampler_.reset();
+    clearRequested_.store(true, std::memory_order_release);
 }
 
 oboe::DataCallbackResult OboePlayer::onAudioReady(
@@ -91,16 +107,39 @@ oboe::DataCallbackResult OboePlayer::onAudioReady(
     int32_t numFrames
 ) {
     auto* out = static_cast<float*>(audioData);
-    const size_t outSamples = static_cast<size_t>(numFrames) * kChannels;
+    const size_t outFrames = static_cast<size_t>(std::max<int32_t>(numFrames, 0));
+    const size_t outSamples = outFrames * kChannels;
 
-    const size_t readSamples = ringBuffer_.read(scratch_.data(), outSamples);
-    if (readSamples < outSamples) {
-        std::memset(scratch_.data() + readSamples, 0, (outSamples - readSamples) * sizeof(float));
+    if (clearRequested_.exchange(false, std::memory_order_acquire)) {
+        ringBuffer_.discard(ringBuffer_.availableRead());
+        resampler_.reset();
     }
 
-    resampler_.setRatio(targetRatio_.load(std::memory_order_acquire));
-    resampler_.processStereo(scratch_.data(), static_cast<size_t>(numFrames), out,
-                             static_cast<size_t>(numFrames));
+    const double ratio = targetRatio_.load(std::memory_order_acquire);
+    resampler_.setRatio(ratio);
+
+    // Peek slightly more than numFrames * ratio so the resampler never runs dry
+    // mid-callback when ratio > 1.0, and discard only what it actually consumed.
+    const size_t maxScratchFrames = scratch_.size() / kChannels;
+    const size_t wantedFrames = std::min(
+        maxScratchFrames,
+        static_cast<size_t>(static_cast<double>(outFrames) * ratio) + 4
+    );
+    const size_t peekedSamples = ringBuffer_.peek(scratch_.data(), wantedFrames * kChannels);
+    const size_t peekedFrames = peekedSamples / kChannels;
+
+    if (peekedFrames == 0) {
+        std::memset(out, 0, outSamples * sizeof(float));
+        return oboe::DataCallbackResult::Continue;
+    }
+
+    const size_t consumedFrames = resampler_.processStereo(
+        scratch_.data(),
+        peekedFrames,
+        out,
+        outFrames
+    );
+    ringBuffer_.discard(consumedFrames * kChannels);
 
     const float g = gain_.load(std::memory_order_acquire);
     if (g != 1.0f) {

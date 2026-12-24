@@ -8,7 +8,8 @@
 namespace {
 std::mutex gPlayerMutex;
 std::unique_ptr<synco::OboePlayer> gPlayer;
-std::mutex gOpusMutex;
+std::mutex gEncoderMutex;
+std::mutex gDecoderMutex;
 std::unique_ptr<synco::OpusCodec> gOpus;
 
 synco::OpusCodec& ensureOpusLocked() {
@@ -108,7 +109,7 @@ Java_com_synco_audio_NativeAudioBridge_nativeInitEncoder(
     jint channels,
     jint bitrate
 ) {
-    std::lock_guard<std::mutex> lock(gOpusMutex);
+    std::scoped_lock lock(gEncoderMutex, gDecoderMutex);
     return ensureOpusLocked().initEncoder(sampleRate, channels, bitrate) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -121,7 +122,7 @@ Java_com_synco_audio_NativeAudioBridge_nativeEncode(
     jbyteArray outData
 ) {
     if (!pcm || !outData || frameSize <= 0) return -1;
-    std::lock_guard<std::mutex> lock(gOpusMutex);
+    std::lock_guard<std::mutex> lock(gEncoderMutex);
     if (!gOpus) return -1;
     const jint channels = gOpus->encoderChannels();
     if (channels <= 0 ||
@@ -159,7 +160,7 @@ Java_com_synco_audio_NativeAudioBridge_nativeInitDecoder(
     jint sampleRate,
     jint channels
 ) {
-    std::lock_guard<std::mutex> lock(gOpusMutex);
+    std::scoped_lock lock(gEncoderMutex, gDecoderMutex);
     return ensureOpusLocked().initDecoder(sampleRate, channels) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -175,7 +176,7 @@ Java_com_synco_audio_NativeAudioBridge_nativeDecode(
 ) {
     if (!data || !outPcm || length <= 0 || frameSize <= 0) return -1;
     if (length > env->GetArrayLength(data)) return -1;
-    std::lock_guard<std::mutex> lock(gOpusMutex);
+    std::lock_guard<std::mutex> lock(gDecoderMutex);
     if (!gOpus) return -1;
     const jint channels = gOpus->decoderChannels();
     if (channels <= 0 ||
@@ -212,7 +213,7 @@ Java_com_synco_audio_NativeAudioBridge_nativeDecodePlc(
     jint frameSize
 ) {
     if (!outPcm || frameSize <= 0) return -1;
-    std::lock_guard<std::mutex> lock(gOpusMutex);
+    std::lock_guard<std::mutex> lock(gDecoderMutex);
     if (!gOpus) return -1;
     const jint channels = gOpus->decoderChannels();
     if (channels <= 0 ||
@@ -231,7 +232,7 @@ Java_com_synco_audio_NativeAudioBridge_nativeDecodePlc(
 
 JNIEXPORT void JNICALL
 Java_com_synco_audio_NativeAudioBridge_nativeRelease(JNIEnv* /*env*/, jobject /*thiz*/) {
-    std::lock_guard<std::mutex> lock(gOpusMutex);
+    std::scoped_lock lock(gEncoderMutex, gDecoderMutex);
     if (gOpus) {
         gOpus->release();
         gOpus.reset();

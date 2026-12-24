@@ -34,6 +34,7 @@ private:
     DriftResampler resampler_;
     std::atomic<float> gain_{1.0f};
     std::atomic<double> targetRatio_{1.0};
+    std::atomic<bool> clearRequested_{false};
     std::vector<float> scratch_;
 };
 

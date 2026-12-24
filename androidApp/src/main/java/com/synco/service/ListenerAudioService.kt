@@ -22,6 +22,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.synco.SyncoApp
@@ -721,6 +722,7 @@ class ListenerAudioService : Service() {
     }
 
     private fun runAudioLoop(transport: UdpAudioTransport, usingOpus: Boolean) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         val pcmBuffer = FloatArray(WireProtocol.FRAME_SAMPLES * WireProtocol.CHANNELS)
         var lastSeq: Int? = null
 
@@ -1150,7 +1152,7 @@ class ListenerAudioService : Service() {
         private const val RECONNECT_INITIAL_MS = 500L
         private const val RECONNECT_MAX_MS = 8_000L
         private const val THREAD_JOIN_TIMEOUT_MS = 500L
-        private const val MAX_PLC_FRAMES = 4
+        private const val MAX_PLC_FRAMES = 1
         private const val MIN_DRIFT_RATIO = 0.995
         private const val MAX_DRIFT_RATIO = 1.005
         private const val DRIFT_PROPORTIONAL_GAIN = 1e-7

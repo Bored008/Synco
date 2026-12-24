@@ -42,6 +42,10 @@ class AudioCaptureSource(
         if (minBufferBytes <= 0) return false
 
         val bufferBytes = maxOf(minBufferBytes, FRAME_FLOATS * Float.SIZE_BYTES * 2)
+        android.util.Log.i(
+            "AudioCaptureSource",
+            "Starting capture: rate=$SAMPLE_RATE, minBufferBytes=$minBufferBytes, bufferBytes=$bufferBytes",
+        )
         val record = try {
             AudioRecord.Builder()
                 .setAudioFormat(format)
