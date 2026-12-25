@@ -47,39 +47,99 @@ Live room capture alongside the **Tune** and **Profile** views implementing [doc
 ## 🏗️ System architecture
 
 ```mermaid
-flowchart LR
-    subgraph Host["📱 Host Phone"]
-        SRC["AudioPlaybackCapture<br/>(MEDIA / GAME / UNKNOWN<br/>+ DRM silence check)"]
-        ENC["Opus Encoder<br/>(48 kHz stereo, 10 ms,<br/>128 kbps)"]
-        CLK["Monotonic Clock<br/>(System.nanoTime / 1000)"]
-        TX["TcpControlServer :49152<br/>UdpSyncResponder :49153<br/>UdpAudioTransport :49154"]
-        SRC --> ENC --> TX
-        CLK --> TX
+flowchart TD
+    subgraph Shared["Shared KMP Module (shared/)"]
+        SharedUI["Compose Multiplatform UI<br/>SyncoScreen · TuneTab · ProfileTab<br/>RoomMembersCard · LatencyGraphCard"]:::shared
+        SharedProto["Protocol & Clock Sync<br/>WireProtocol · ControlMessage · RoomLink<br/>KalmanClockSync · HostLatencyTracker"]:::shared
+        SharedFocus["Shared Audio Focus<br/>AudioFocusStateMachine<br/>FULL / DUCKED / MUTED"]:::shared
     end
 
-    subgraph Net["📶 Wi-Fi LAN / Hotspot"]
-        DISC["NsdManager (_synco._tcp.)<br/>+ synco:// link fallback"]
+    subgraph Android["Android App (androidApp/src/main/java/com/synco/)"]
+        AndroidUI["MainActivity · SyncoApp<br/>UpdateDialog · AppUpdater"]:::android
+        AndroidSvc["Foreground Services<br/>HostAudioService · ListenerAudioService<br/>RemoteDjRelay · DjUplinkController"]:::android
+        AndroidNet["Networking & Pairing<br/>TcpControlServer / Client<br/>UdpAudioTransport · UdpSync<br/>NsdDiscovery · QrCodeGenerator · Hotspot"]:::android
+        AndroidCap["Capture & Focus<br/>AudioCaptureSource<br/>ExclusiveAudioFocusController"]:::android
+        JniBridge["NativeAudioBridge (JNI)"]:::android
     end
 
-    subgraph Listener["📱 Listener Phone (1..N)"]
-        RX["UdpAudioTransport<br/>+ Control Reconnect"]
-        SYNC["UdpSyncClient (8-probe)<br/>+ 2D Kalman Filter"]
-        DEC["Opus Decoder<br/>(+ bounded PLC)"]
-        RB["Lock-Free SPSC<br/>Ring Buffer"]
-        RS["Drift Resampler<br/>(±0.5% clamped)"]
-        OUT["Oboe / AAudio<br/>(Low-Latency Output)"]
-        BT["🎧 Any BT / Wired<br/>Earbuds"]
-        RX --> DEC --> RB --> RS --> OUT --> BT
-        SYNC --> RS
+    subgraph Native["Native C++ Engine (androidApp/src/main/cpp/)"]
+        OpusCpp["opus_codec<br/>libopus v1.5.2 (48 kHz / 10 ms)"]:::native
+        RingBuf["SpscRingBuffer (32768)<br/>+ DriftResampler (±0.5%)"]:::native
+        Oboe["OboePlayer (AAudio)<br/>Low-Latency Output"]:::native
     end
 
-    TX -->|"UDP Audio (<=1500 B)"| RX
-    TX <-->|"UDP Sync (T1..T4)"| SYNC
-    Host <-->|"Register"| DISC
-    DISC <-->|"Discover"| Listener
+    subgraph Desktop["Windows Desktop Companion (synco-desktop/crates/)"]
+        DeskApp["synco-app (eframe / egui)<br/>UI · config.json · updater"]:::desktop
+        DeskNet["synco-net<br/>host_engine · listener_engine<br/>tcp · udp_sync · discovery"]:::desktop
+        DeskAudio["synco-audio<br/>win_loopback · audiopus<br/>cpal playback · volume"]:::desktop
+        DeskCore["synco-core<br/>wire_protocol · control_message<br/>clock_sync · resampler · room_link"]:::desktop
+    end
+
+    subgraph iOS["iOS Shell (iosApp/)"]
+        IosShell["iOSApp.swift · ContentView.swift<br/>MainViewController bridge"]:::ios
+    end
+
+    subgraph Wire["LAN Wire Protocol (Wi-Fi / Hotspot)"]
+        NetPlane["TCP :49152 Control (JSON)<br/>UDP :49153 Clock Sync (32 B)<br/>UDP :49154 Opus Audio (<=1500 B)<br/>mDNS (_synco._tcp.) · synco:// QR"]:::net
+    end
+
+    subgraph CI["CI / CD (.github/workflows/)"]
+        CiFlow["ci.yml<br/>Gradle Test · APK · Desktop EXE<br/>Paired GitHub Releases"]:::ci
+    end
+
+    AndroidUI --> SharedUI
+    AndroidSvc --> SharedProto
+    AndroidSvc --> SharedFocus
+    AndroidSvc --> AndroidNet
+    AndroidSvc --> AndroidCap
+    AndroidCap --> JniBridge
+    AndroidSvc --> JniBridge
+    JniBridge --> OpusCpp
+    OpusCpp --> RingBuf
+    RingBuf --> Oboe
+
+    IosShell --> SharedUI
+
+    DeskApp --> DeskNet
+    DeskApp --> DeskAudio
+    DeskNet --> DeskCore
+    DeskAudio --> DeskCore
+
+    AndroidNet <-->|"TCP / UDP / mDNS"| NetPlane
+    DeskNet <-->|"TCP / UDP / mDNS"| NetPlane
+
+    CiFlow -.->|"builds & releases"| AndroidUI
+    CiFlow -.->|"builds & releases"| DeskApp
+
+    click SharedUI "https://github.com/Bored008/Synco/tree/main/shared/src/commonMain/kotlin/com/synco/ui" "Shared Compose UI"
+    click SharedProto "https://github.com/Bored008/Synco/tree/main/shared/src/commonMain/kotlin/com/synco/protocol" "Shared Protocol & Kalman Sync"
+    click SharedFocus "https://github.com/Bored008/Synco/tree/main/shared/src/commonMain/kotlin/com/synco/audio" "Shared Audio Focus"
+    click AndroidUI "https://github.com/Bored008/Synco/tree/main/androidApp/src/main/java/com/synco" "Android App Entry"
+    click AndroidSvc "https://github.com/Bored008/Synco/tree/main/androidApp/src/main/java/com/synco/service" "Android Services & DJ Relay"
+    click AndroidNet "https://github.com/Bored008/Synco/tree/main/androidApp/src/main/java/com/synco/network" "Android Network & Pairing"
+    click AndroidCap "https://github.com/Bored008/Synco/tree/main/androidApp/src/main/java/com/synco/capture" "Android Audio Capture"
+    click JniBridge "https://github.com/Bored008/Synco/blob/main/androidApp/src/main/java/com/synco/audio/NativeAudioBridge.kt" "JNI Bridge"
+    click OpusCpp "https://github.com/Bored008/Synco/tree/main/androidApp/src/main/cpp" "Native C++ Engine"
+    click RingBuf "https://github.com/Bored008/Synco/blob/main/androidApp/src/main/cpp/ring_buffer.h" "SPSC Ring Buffer"
+    click Oboe "https://github.com/Bored008/Synco/blob/main/androidApp/src/main/cpp/oboe_player.cpp" "Oboe Player"
+    click DeskApp "https://github.com/Bored008/Synco/tree/main/synco-desktop/crates/synco-app" "Desktop UI Crate"
+    click DeskNet "https://github.com/Bored008/Synco/tree/main/synco-desktop/crates/synco-net" "Desktop Net Crate"
+    click DeskAudio "https://github.com/Bored008/Synco/tree/main/synco-desktop/crates/synco-audio" "Desktop Audio Crate"
+    click DeskCore "https://github.com/Bored008/Synco/tree/main/synco-desktop/crates/synco-core" "Desktop Core Crate"
+    click IosShell "https://github.com/Bored008/Synco/tree/main/iosApp/iosApp" "iOS SwiftUI Shell"
+    click NetPlane "https://github.com/Bored008/Synco/blob/main/docs/architecture.md" "Wire Protocol Spec"
+    click CiFlow "https://github.com/Bored008/Synco/blob/main/.github/workflows/ci.yml" "CI Workflow"
+
+    classDef shared fill:#dbeafe,stroke:#2563eb,stroke-width:1.5px,color:#1e3a8a
+    classDef android fill:#dcfce7,stroke:#16a34a,stroke-width:1.5px,color:#14532d
+    classDef native fill:#ffedd5,stroke:#ea580c,stroke-width:1.5px,color:#7c2d12
+    classDef desktop fill:#f3e8ff,stroke:#9333ea,stroke-width:1.5px,color:#581c87
+    classDef ios fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#1e293b
+    classDef net fill:#ffe4e6,stroke:#e11d48,stroke-width:1.5px,color:#881337
+    classDef ci fill:#ccfbf1,stroke:#0d9488,stroke-width:1.5px,color:#134e4a
 ```
 
-Full module ownership and design notes live in [docs/architecture.md](docs/architecture.md).
+Full module ownership and design notes live in [docs/architecture.md](docs/architecture.md). Interactive repo map: [gitdiagram.com/Bored008/Synco](https://gitdiagram.com/Bored008/Synco).
 
 ---
 
