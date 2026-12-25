@@ -36,7 +36,7 @@ Live room capture alongside the **Tune** and **Profile** views implementing [doc
 - **Shared audio focus, ducking & auto-resume** — powered by `AudioFocusStateMachine` and `ExclusiveAudioFocusController` on both host (remote-DJ playback) and listeners. Yields automatically when another media app plays, flushes stale PCM and auto-resumes when idle, and **ducks** to `25%` on short notifications instead of cutting out completely.
 - **Live Latency & DJ Packet Jitter graphs** — the **Tune** tab shows network round-trip delay (`LATENCY GRAPH`) on listeners and RFC 3550-style packet arrival variation (`DJ PACKET JITTER`) on hosts receiving from a remote DJ, with a `20 ms` reference line, quality badge (`Smooth` / `Good` / `Unstable`), and min/avg/max readouts.
 - **Tight clock alignment & drift correction** — 8-probe UDP bursts feeding a double-precision **2D Kalman filter** (`offset` + `drift`), lock-free SPSC ring buffer (`32768` samples ≈ `341 ms`), and linear resampler clamped to `±0.5%` (`[0.995, 1.005]`).
-- **Real Opus compression** (`48 kHz`, stereo, `20 ms` frames, `128 kbps`, in-band FEC and PLC) statically linked from `libopus v1.5.2`.
+- **Real Opus compression** (`48 kHz`, stereo, `10 ms` frames, `128 kbps`, restricted low-delay) statically linked from `libopus v1.5.2`.
 - **Per-device earbud trim** (`-500..+500 ms`) to cancel SBC, AAC, aptX, and LDAC Bluetooth latency differences.
 - **Local profiles & live Room Members** — display name (used for room name, NSD, QR link, and `Rejoin:` instead of hardware model numbers) + curated circular avatar colors, live member count with `HOST` and `DJ` badges, and adaptive monochrome Android 13+ launcher icon.
 - **In-app updater & versioned releases** — fetches the rolling `latest` release plus archived `v0.1.<run>` builds with plain-English **What's New** notes.
@@ -49,7 +49,7 @@ Live room capture alongside the **Tune** and **Profile** views implementing [doc
 flowchart LR
     subgraph Host["📱 Host Phone"]
         SRC["AudioPlaybackCapture<br/>(MEDIA / GAME / UNKNOWN<br/>+ DRM silence check)"]
-        ENC["Opus Encoder<br/>(48 kHz stereo, 20 ms,<br/>128 kbps, FEC)"]
+        ENC["Opus Encoder<br/>(48 kHz stereo, 10 ms,<br/>128 kbps)"]
         CLK["Monotonic Clock<br/>(System.nanoTime / 1000)"]
         TX["TcpControlServer :49152<br/>UdpSyncResponder :49153<br/>UdpAudioTransport :49154"]
         SRC --> ENC --> TX
@@ -107,7 +107,7 @@ Full module ownership and design notes live in [docs/architecture.md](docs/archi
 [4..7]   uint32  seq
 [8..15]  int64   target_play_time_us
 [16..17] uint16  payload_len
-[18..19] uint16  frame_duration_samples (960 @ 48 kHz / 20 ms)
+[18..19] uint16  frame_duration_samples (480 @ 48 kHz / 10 ms)
 [20..]   bytes   Opus payload
 ```
 
@@ -135,6 +135,18 @@ Port defaults to `49152` when omitted. Supports IPv4, hostnames, and bracketed I
 1. Open the repo root in Android Studio.
 2. Make sure **SDK Platform 35**, **NDK (side by side)**, and **CMake 3.22.1** are installed under **Settings → Languages & Frameworks → Android SDK**.
 3. Click **Sync Project with Gradle Files**, then press **Run**.
+
+### Option 3: Windows Desktop Companion (`synco-desktop`)
+A standalone **8.04 MB** native Rust binary (`eframe`/`egui` + `cpal` WASAPI loopback + statically linked `libopus`) that hosts system audio (including DRM-blocked apps like Spotify), listens to phone hosts, and supports DJ uplink handoff over the exact same LAN protocol.
+
+```powershell
+cd synco-desktop
+# Build & test (requires Rustup, VS 2022 Build Tools + Windows SDK, and CMake)
+$env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+cargo test --workspace
+cargo build --release
+.\target\release\synco-app.exe
+```
 
 ---
 
@@ -183,6 +195,12 @@ Synco/
 │   │   ├── service/             # HostAudioService, ListenerAudioService
 │   │   └── update/              # AppUpdater (versioned GitHub Releases + What's New)
 │   └── src/main/cpp/            # CMake + Oboe 1.9.3 + libopus v1.5.2 + SPSC (32768) + resampler + JNI
+├── synco-desktop/               # Standalone Rust desktop companion (Host, Listener & DJ uplink)
+│   └── crates/
+│       ├── synco-core/          # Wire protocol (BE), ControlMessage JSON, RoomLink URI, Kalman, resampler, jitter
+│       ├── synco-audio/         # audiopus (48 kHz / 10 ms), WASAPI loopback capture, cpal playback
+│       ├── synco-net/           # TCP control, UDP sync/audio, mDNS, QR, host & listener engines
+│       └── synco-app/           # eframe/egui desktop UI & %APPDATA%\Synco\config.json persistence
 ├── iosApp/                      # SwiftUI wrapper hosting SyncoShared (needs macOS + Xcode)
 ├── docs/
 │   ├── architecture.md
@@ -209,6 +227,6 @@ Synco/
 
 - **Android app:** Built with `Oboe + Opus`, shared unit tests passing, CI workflow on Gradle `8.13` / AGP `8.13.2`, versioned GitHub Releases + rolling `latest` prerelease with plain-English **What's New** notes.
 - **Shipped UI & room features:** Transparent `SyncoLogo` + adaptive monochrome icon, `Home / Host / Scan / Tune / Profile` bottom bar, QR + ephemeral hotspot pairing, one-tap **Rejoin**, **Profile** editor (display name & avatar colors), live **Room Members** with `HOST`/`DJ` badges, **Pass the Aux** DJ switching, shared audio-focus/ducking/auto-resume controller, bounded remote-DJ buffer (`100 ms` cap), and live **Latency Graph** / **DJ Packet Jitter** in **Tune**.
-- **Next — Live 2-phone tuning:** Measure real inter-device skew and tune the `80 ms` playout buffer and remote-DJ capture delay across Bluetooth earbuds.
-- **Next — Windows sender (v2):** Rust/`cpal` WASAPI loopback sender compatible with the same wire protocol.
+- **Windows desktop companion (Rust):** Built in `synco-desktop/` (`8.04 MB` release `.exe`, 28/28 unit/integration tests passing, clippy & rustfmt clean) with WASAPI loopback Host mode, Listener mode, DJ uplink, QR pairing, mDNS discovery, and live jitter graph.
+- **Next — Live hardware tuning:** Test PC Host (Spotify) → Phone, Phone Host → PC, and remote-DJ handoff on real LAN/hotspot hardware and tune playout delay across Bluetooth earbuds.
 - **Next — iOS audio backend (v2):** Native `AVAudioEngine` playback in `iosApp/` (requires macOS + Xcode for `.ipa` builds).

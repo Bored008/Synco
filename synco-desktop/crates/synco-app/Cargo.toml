@@ -1,0 +1,16 @@
+[package]
+name = "synco-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = "0.29"
+serde.workspace = true
+serde_json.workspace = true
+synco-audio.workspace = true
+synco-core.workspace = true
+synco-net.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

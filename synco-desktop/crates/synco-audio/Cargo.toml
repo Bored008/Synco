@@ -1,0 +1,12 @@
+[package]
+name = "synco-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+audiopus = "0.2"
+cpal = "0.15"
+synco-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

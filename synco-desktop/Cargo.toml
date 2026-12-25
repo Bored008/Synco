@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/synco-core",
+    "crates/synco-audio",
+    "crates/synco-net",
+    "crates/synco-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+synco-core = { path = "crates/synco-core" }
+synco-audio = { path = "crates/synco-audio" }
+synco-net = { path = "crates/synco-net" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
