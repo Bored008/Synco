@@ -117,6 +117,22 @@ impl AudioPlayer {
                             None,
                         )
                     }
+                    SampleFormat::U16 => {
+                        let st = Arc::clone(&state_bg);
+                        device.build_output_stream(
+                            &config,
+                            move |data: &mut [u16], _| {
+                                let mut tmp = vec![0.0f32; data.len()];
+                                fill_output(&mut tmp, out_channels, out_rate, &st);
+                                for (dst, src) in data.iter_mut().zip(tmp.iter()) {
+                                    *dst = ((src.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32)
+                                        as u16;
+                                }
+                            },
+                            err_fn,
+                            None,
+                        )
+                    }
                     other => {
                         let _ = ready_tx.send(Err(AudioError::UnsupportedConfig(format!(
                             "unsupported playback sample format: {other:?}"

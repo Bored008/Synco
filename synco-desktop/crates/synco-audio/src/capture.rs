@@ -92,13 +92,63 @@ pub struct CapturedFrame {
     pub pcm: [f32; FRAME_FLOATS],
 }
 
+enum CaptureBackend {
+    Cpal(Stream),
+    #[cfg(windows)]
+    WinProcessLoopback(crate::win_loopback::ProcessLoopbackStream),
+}
+
 /// Captures system playback audio via loopback into fixed `480`-frame (`10 ms`) stereo `f32` chunks.
+///
+/// On Windows, when capturing the default output device, prefers WASAPI Process Loopback
+/// (excluding Synco's own PID) so audio continues streaming at full level even when the
+/// laptop's speaker volume is turned to 0% or muted.
 pub struct LoopbackCapture {
-    stream: Stream,
+    backend: CaptureBackend,
 }
 
 impl LoopbackCapture {
     pub fn start(
+        device_name: Option<&str>,
+    ) -> Result<(Self, mpsc::Receiver<CapturedFrame>), AudioError> {
+        #[cfg(windows)]
+        {
+            let use_default = match device_name.map(str::trim).filter(|s| !s.is_empty()) {
+                None => true,
+                Some(name) => cpal::default_host()
+                    .default_output_device()
+                    .and_then(|d| d.name().ok())
+                    .as_deref()
+                    == Some(name),
+            };
+            if use_default {
+                match crate::win_loopback::ProcessLoopbackStream::start() {
+                    Ok((stream, rx)) => {
+                        return Ok((
+                            Self {
+                                backend: CaptureBackend::WinProcessLoopback(stream),
+                            },
+                            rx,
+                        ));
+                    }
+                    Err(e) => {
+                        warn!(
+                            "Windows process loopback unavailable ({e}); falling back to standard WASAPI endpoint loopback"
+                        );
+                    }
+                }
+            } else {
+                info!(
+                    "non-default loopback device {:?} selected; using standard endpoint loopback",
+                    device_name
+                );
+            }
+        }
+
+        Self::start_cpal(device_name)
+    }
+
+    fn start_cpal(
         device_name: Option<&str>,
     ) -> Result<(Self, mpsc::Receiver<CapturedFrame>), AudioError> {
         let device = find_output_device(device_name)?;
@@ -184,16 +234,25 @@ impl LoopbackCapture {
             .play()
             .map_err(|e| AudioError::Device(e.to_string()))?;
 
-        Ok((Self { stream }, rx))
+        Ok((
+            Self {
+                backend: CaptureBackend::Cpal(stream),
+            },
+            rx,
+        ))
     }
 
     pub fn stop(self) {
-        drop(self.stream);
+        match self.backend {
+            CaptureBackend::Cpal(stream) => drop(stream),
+            #[cfg(windows)]
+            CaptureBackend::WinProcessLoopback(stream) => stream.stop(),
+        }
     }
 }
 
 /// Converts arbitrary input rate/channels into fixed `48 kHz` stereo `480`-frame chunks.
-struct CaptureResampleState {
+pub(crate) struct CaptureResampleState {
     src_channels: usize,
     ratio: f64, // src_rate / 48_000.0
     phase: f64,
@@ -202,7 +261,7 @@ struct CaptureResampleState {
 }
 
 impl CaptureResampleState {
-    fn new(src_rate: u32, src_channels: usize) -> Self {
+    pub(crate) fn new(src_rate: u32, src_channels: usize) -> Self {
         Self {
             src_channels: src_channels.max(1),
             ratio: src_rate as f64 / SAMPLE_RATE as f64,
@@ -212,7 +271,7 @@ impl CaptureResampleState {
         }
     }
 
-    fn push_interleaved(&mut self, data: &[f32], tx: &mpsc::SyncSender<CapturedFrame>) {
+    pub(crate) fn push_interleaved(&mut self, data: &[f32], tx: &mpsc::SyncSender<CapturedFrame>) {
         let ch = self.src_channels;
         for frame in data.chunks_exact(ch) {
             let l = frame[0];

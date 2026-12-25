@@ -262,27 +262,29 @@ impl SyncoDesktopApp {
             return;
         }
 
-        // ROOM VOL slider
+        // Local laptop output volume slider (controls Windows speaker volume; listeners keep independent volume)
         let vol_y = end_rect.bottom() + 20.0;
         body.painter().text(
             pos2(rx, vol_y),
             Align2::LEFT_CENTER,
-            "ROOM VOL",
+            "LOCAL VOL",
             theme::display_font(9.5),
             theme::MUTED_INK,
         );
-        let vol_pct = format!("{}%", (self.global_gain_ui * 100.0).round() as i32);
         let slider_rect = Rect::from_min_size(
             pos2(rx + 62.0, vol_y - 10.0),
             vec2((rw - 102.0).max(40.0), 20.0),
         );
-        if neo_slider(&mut body, slider_rect, &mut self.global_gain_ui, 0.0..=1.5) {
+        if neo_slider(&mut body, slider_rect, &mut self.global_gain_ui, 0.0..=1.0) {
             if let Some(engine) = &self.host {
                 let g = self.global_gain_ui as f64;
                 let rt = Arc::clone(&self.rt);
                 rt.block_on(engine.set_global_gain(g));
             }
+        } else if (self.global_gain_ui - snap.global_gain as f32).abs() > 0.02 {
+            self.global_gain_ui = snap.global_gain.clamp(0.0, 1.0) as f32;
         }
+        let vol_pct = format!("{}%", (self.global_gain_ui * 100.0).round() as i32);
         body.painter().text(
             pos2(rx + rw, vol_y),
             Align2::RIGHT_CENTER,
@@ -292,8 +294,37 @@ impl SyncoDesktopApp {
         );
 
         // MEMBERS container filling remaining height cleanly
-        let mem_top = row_rect.bottom() + 12.0;
-        let mem_h = (content_rect.bottom() - mem_top).max(90.0);
+        let mem_top = if let Some(err) = &snap.capture_error {
+            let err_r = Rect::from_min_size(
+                pos2(content_rect.left(), row_rect.bottom() + 8.0),
+                vec2(content_rect.width(), 26.0),
+            );
+            body.painter()
+                .rect_filled(err_r, Rounding::same(8.0), theme::HOST_CORAL_SOFT);
+            body.painter().rect_stroke(
+                err_r,
+                Rounding::same(8.0),
+                Stroke::new(1.2_f32, theme::DANGER_RED),
+            );
+            let clipped = truncate_text_to_width(
+                body.painter(),
+                err,
+                theme::body_font(10.5),
+                theme::INK,
+                err_r.width() - 16.0,
+            );
+            body.painter().text(
+                pos2(err_r.left() + 8.0, err_r.center().y),
+                Align2::LEFT_CENTER,
+                clipped,
+                theme::body_font(10.5),
+                theme::INK,
+            );
+            err_r.bottom() + 8.0
+        } else {
+            row_rect.bottom() + 12.0
+        };
+        let mem_h = (content_rect.bottom() - mem_top).max(70.0);
         let mem_rect = Rect::from_min_size(
             pos2(content_rect.left(), mem_top),
             vec2(content_rect.width(), mem_h),

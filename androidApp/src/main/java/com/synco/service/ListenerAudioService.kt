@@ -415,8 +415,9 @@ class ListenerAudioService : Service() {
     private fun applyEffectiveGain() {
         val noisy = mutedByNoisy.get()
         val djSharing = mutedByDjSharing.get()
+        // Keep listener volume independent from host gain; device volume controls output loudness.
         val gain = focusController.effectiveGain(
-            baseGain = currentGlobalGain,
+            baseGain = 1.0f,
             mutedByNoisy = noisy,
             mutedByDjSharing = djSharing,
         )

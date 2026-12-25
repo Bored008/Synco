@@ -1,7 +1,10 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod assets;
 mod config;
 mod theme;
 mod ui;
+mod updater;
 
 use std::sync::Arc;
 

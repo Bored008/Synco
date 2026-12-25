@@ -148,4 +148,70 @@ impl SyncoDesktopApp {
                 });
             });
     }
+
+    pub(super) fn draw_update_modal(&mut self, ctx: &egui::Context) {
+        let Some(info) = self.available_update.clone() else {
+            return;
+        };
+        let mut dismiss = false;
+        egui::Window::new("Desktop Update Available")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .frame(
+                Frame::none()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(2.0_f32, theme::INK))
+                    .rounding(Rounding::same(18.0))
+                    .inner_margin(Margin::same(18.0)),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_width(360.0);
+                ui.horizontal(|ui| {
+                    theme::draw_pill(ui, &info.version, theme::JOIN_MINT, theme::INK);
+                    ui.label(
+                        RichText::new("New Synco Desktop update")
+                            .font(theme::display_font(13.5))
+                            .color(theme::INK),
+                    );
+                });
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(&info.notes)
+                        .font(theme::body_font(12.0))
+                        .color(theme::MUTED_INK),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(theme::neo_button(
+                            "Download EXE",
+                            theme::HOST_CORAL,
+                            theme::INK,
+                            vec2(138.0, 34.0),
+                            999.0,
+                        ))
+                        .clicked()
+                    {
+                        crate::updater::open_url(&info.download_url);
+                        dismiss = true;
+                    }
+                    if ui
+                        .add(theme::neo_button(
+                            "Later",
+                            theme::PURE_WHITE,
+                            theme::INK,
+                            vec2(86.0, 34.0),
+                            999.0,
+                        ))
+                        .clicked()
+                    {
+                        dismiss = true;
+                    }
+                });
+            });
+        if dismiss {
+            self.available_update = None;
+        }
+    }
 }

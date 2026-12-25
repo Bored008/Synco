@@ -23,6 +23,7 @@ use synco_net::{
 
 use crate::config::AppConfig;
 use crate::theme;
+use crate::updater::{spawn_update_check, DesktopUpdateInfo};
 
 use widgets::centered_pill_button;
 
@@ -45,6 +46,8 @@ pub struct SyncoDesktopApp {
     status_error: Option<String>,
     copied_until: Option<Instant>,
     show_profile: bool,
+    update_rx: Option<std::sync::mpsc::Receiver<Option<DesktopUpdateInfo>>>,
+    available_update: Option<DesktopUpdateInfo>,
     global_gain_ui: f32,
     local_gain_ui: f32,
     offset_ms_ui: i32,
@@ -73,6 +76,8 @@ impl SyncoDesktopApp {
             status_error: None,
             copied_until: None,
             show_profile: false,
+            update_rx: Some(spawn_update_check()),
+            available_update: None,
             global_gain_ui: 1.0,
             local_gain_ui: 1.0,
             offset_ms_ui,
@@ -93,7 +98,7 @@ impl SyncoDesktopApp {
         match rt.block_on(HostEngine::start(cfg)) {
             Ok(engine) => {
                 self.host_qr = generate_qr_matrix(engine.room_uri()).ok();
-                self.global_gain_ui = 1.0;
+                self.global_gain_ui = engine.subscribe().borrow().global_gain as f32;
                 self.host = Some(engine);
             }
             Err(e) => {
@@ -161,6 +166,12 @@ impl SyncoDesktopApp {
 
 impl eframe::App for SyncoDesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(rx) = &self.update_rx {
+            if let Ok(result) = rx.try_recv() {
+                self.available_update = result;
+                self.update_rx = None;
+            }
+        }
         let has_live = self.host.is_some() || self.listener.is_some();
         ctx.request_repaint_after(Duration::from_millis(if has_live { 120 } else { 400 }));
 
@@ -266,6 +277,9 @@ impl eframe::App for SyncoDesktopApp {
                 }
                 if self.show_paste_modal {
                     self.draw_paste_link_modal(ctx);
+                }
+                if self.available_update.is_some() {
+                    self.draw_update_modal(ctx);
                 }
             });
     }

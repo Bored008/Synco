@@ -13,7 +13,9 @@ use synco_core::wire_protocol::{
     AUDIO_HEADER_BYTES, AUDIO_PORT, CONTROL_PORT, FLAG_SILENCE, FRAME_FLOATS, FRAME_SAMPLES,
     MAX_OPUS_PAYLOAD_BYTES, SYNC_PORT,
 };
-use synco_core::{AudioHeader, ControlMessage, HostLatencyTracker, KalmanClockSync, RoomClient};
+use synco_core::{
+    AudioHeader, ControlMessage, HostLatencyTracker, KalmanClockSync, LatencyTelemetry, RoomClient,
+};
 use tokio::sync::watch;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -25,6 +27,7 @@ use crate::udp_sync::{
 use crate::{MonotonicClock, NetError};
 
 const MAX_PLC_FRAMES: u32 = 1;
+const MAX_LATENCY_SAMPLES: usize = 30;
 
 #[derive(Debug, Clone)]
 pub struct ListenerConfig {
@@ -68,6 +71,9 @@ pub struct ListenerSnapshot {
     pub earbud_offset_ms: i32,
     pub synced: bool,
     pub is_dj: bool,
+    pub audio_level: f32,
+    pub audio_error: Option<String>,
+    pub latency: LatencyTelemetry,
     pub jitter_ms: f32,
     pub jitter_history: Vec<f32>,
     pub clients: Vec<RoomClient>,
@@ -96,9 +102,14 @@ impl ListenerEngine {
         )));
         let target_play_delay_ms = Arc::new(AtomicU32::new(DEFAULT_TARGET_PLAY_DELAY_MS));
         let local_gain = Arc::new(Mutex::new(1.0f32));
-        let player_slot = Arc::new(Mutex::new(
-            AudioPlayer::start(config.output_device.as_deref()).ok(),
-        ));
+        let (player_opt, audio_error) = match AudioPlayer::start(config.output_device.as_deref()) {
+            Ok(p) => (Some(p), None),
+            Err(e) => {
+                warn!("failed to start audio playback: {e}");
+                (None, Some(format!("Audio output error: {e}")))
+            }
+        };
+        let player_slot = Arc::new(Mutex::new(player_opt));
         let control_client = Arc::new(tokio::sync::Mutex::new(None));
 
         let initial = ListenerSnapshot {
@@ -107,6 +118,7 @@ impl ListenerEngine {
             local_gain: 1.0,
             global_gain: 1.0,
             earbud_offset_ms: clamp_earbud_offset_ms(config.earbud_offset_ms),
+            audio_error,
             status: "Connecting...".into(),
             ..Default::default()
         };
@@ -141,18 +153,37 @@ impl ListenerEngine {
         tokio::spawn(async move {
             let sync_client =
                 UdpSyncClient::new(sync_addr, sync_clock, SyncClientConfig::default());
+            let mut rtt_samples = std::collections::VecDeque::with_capacity(MAX_LATENCY_SAMPLES);
             while sync_running.load(Ordering::Relaxed) {
-                let converged = if let Ok(Some(sample)) = sync_client.probe_burst().await {
+                let probe_sample = sync_client.probe_burst().await.ok().flatten();
+                let (converged, drift) = {
                     let mut kf = sync_kalman.lock().unwrap();
-                    kf.update(sample);
-                    kf.is_converged()
-                } else {
-                    sync_kalman.lock().unwrap().is_converged()
+                    if let Some(sample) = probe_sample {
+                        kf.update(sample);
+                    }
+                    (kf.is_converged(), kf.drift_us_per_sec)
                 };
-                let mut snap = sync_tx.borrow().clone();
-                if snap.synced != converged {
+                if let Some(sample) = probe_sample {
+                    let rtt_ms = ((sample.max_error_us * 2.0) / 1000.0).max(0.0) as f32;
+                    if rtt_samples.len() >= MAX_LATENCY_SAMPLES {
+                        rtt_samples.pop_front();
+                    }
+                    rtt_samples.push_back(rtt_ms);
+                    let mut snap = sync_tx.borrow().clone();
                     snap.synced = converged;
+                    snap.latency = LatencyTelemetry {
+                        samples_ms: rtt_samples.iter().copied().collect(),
+                        current_ms: rtt_ms,
+                        drift_us_per_sec: drift,
+                        is_locked: converged,
+                    };
                     let _ = sync_tx.send(snap);
+                } else {
+                    let mut snap = sync_tx.borrow().clone();
+                    if snap.synced != converged {
+                        snap.synced = converged;
+                        let _ = sync_tx.send(snap);
+                    }
                 }
                 let wait_ms = if converged {
                     SYNC_INTERVAL_MS
@@ -183,6 +214,8 @@ impl ListenerEngine {
             let mut buf = vec![0u8; 2048];
             let mut pcm_buf = vec![0.0f32; FRAME_FLOATS];
             let mut last_seq: Option<u32> = None;
+            let mut level_acc = 0.0f32;
+            let mut frames_since_ui = 0u32;
 
             while aud_running.load(Ordering::Relaxed) {
                 let recv_res = tokio::time::timeout(
@@ -240,9 +273,21 @@ impl ListenerEngine {
                     &buf[AUDIO_HEADER_BYTES..AUDIO_HEADER_BYTES + usize::from(hdr.payload_len)];
                 let frame_samples = usize::from(hdr.frame_duration_samples).clamp(1, FRAME_SAMPLES);
                 if let Ok(frames) = decoder.decode(payload, frame_samples, &mut pcm_buf) {
+                    let slice = &pcm_buf[..(frames * 2).min(FRAME_FLOATS)];
                     if let Some(p) = aud_player.lock().unwrap().as_ref() {
                         p.set_drift_ratio(drift_ratio);
-                        p.enqueue_pcm(&pcm_buf[..(frames * 2).min(FRAME_FLOATS)]);
+                        p.enqueue_pcm(slice);
+                    }
+                    let rms = (slice.iter().map(|&s| s * s).sum::<f32>() / slice.len().max(1) as f32)
+                        .sqrt()
+                        .min(1.0);
+                    level_acc = level_acc * 0.75 + rms * 0.25;
+                    frames_since_ui += 1;
+                    if frames_since_ui >= 10 {
+                        frames_since_ui = 0;
+                        let mut snap = aud_tx.borrow().clone();
+                        snap.audio_level = level_acc;
+                        let _ = aud_tx.send(snap);
                     }
                 }
             }
@@ -393,9 +438,7 @@ impl ListenerEngine {
                         ..
                     } => {
                         let gain = (global_gain as f32).max(0.0);
-                        if let Some(p) = self.player.lock().unwrap().as_ref() {
-                            p.set_global_gain(gain);
-                        }
+                        // Keep listener playback volume independent from the host's local slider.
                         let is_dj = active_source_id == self.client_id;
                         if is_dj && !dj_running.swap(true, Ordering::Relaxed) {
                             spawn_dj_uplink(

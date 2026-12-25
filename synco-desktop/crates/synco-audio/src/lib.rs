@@ -3,6 +3,9 @@
 pub mod capture;
 pub mod opus_codec;
 pub mod playback;
+pub mod volume;
+#[cfg(windows)]
+pub(crate) mod win_loopback;
 
 pub use capture::{
     list_output_devices, AudioDeviceInfo, LoopbackCapture, SilenceDetector,
@@ -10,6 +13,7 @@ pub use capture::{
 };
 pub use opus_codec::{OpusDecoder, OpusEncoder, DEFAULT_OPUS_BITRATE};
 pub use playback::AudioPlayer;
+pub use volume::{clamp_endpoint_scalar, SavedVolumeState, SystemVolumeController};
 
 use thiserror::Error;
 

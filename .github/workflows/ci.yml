@@ -7,29 +7,156 @@ on:
     branches: [main]
 
 jobs:
-  android:
+  detect:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-
+      contents: read
+    outputs:
+      android_changed: ${{ steps.changes.outputs.android_changed }}
+      desktop_changed: ${{ steps.changes.outputs.desktop_changed }}
+      android_version: ${{ steps.versions.outputs.android_version }}
+      android_sha: ${{ steps.versions.outputs.android_sha }}
+      desktop_version: ${{ steps.versions.outputs.desktop_version }}
+      desktop_sha: ${{ steps.versions.outputs.desktop_sha }}
+      release_version: ${{ steps.versions.outputs.release_version }}
+      has_prev_apk: ${{ steps.versions.outputs.has_prev_apk }}
+      has_prev_exe: ${{ steps.versions.outputs.has_prev_exe }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
+      - name: Resolve previous release metadata and versions
+        id: versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 - << 'PY'
+          import json, os, re, subprocess, urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          run_num = os.environ["RUN_NUMBER"]
+          head_sha = os.environ["HEAD_SHA"]
+          event = os.environ["EVENT_NAME"]
+
+          prev_body = ""
+          has_prev_apk = False
+          has_prev_exe = False
+          prev_commit = ""
+
+          if event == "push":
+              try:
+                  req = urllib.request.Request(
+                      f"https://api.github.com/repos/{repo}/releases/tags/latest",
+                      headers={
+                          "Authorization": f"Bearer {token}",
+                          "Accept": "application/vnd.github+json",
+                          "User-Agent": "Synco-CI",
+                      },
+                  )
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      rel = json.loads(resp.read().decode("utf-8"))
+                      prev_body = rel.get("body") or ""
+                      names = [a.get("name", "") for a in rel.get("assets", [])]
+                      has_prev_apk = any(n.lower().endswith(".apk") for n in names)
+                      has_prev_exe = any(n.lower().endswith(".exe") for n in names)
+              except Exception as e:
+                  print(f"No prior latest release metadata found: {e}")
+
+          def marker(key):
+              m = re.search(rf"(?im)^\s*(?:[-*]\s*)?{re.escape(key)}\s*:\s*`?([^\s`]+)`?", prev_body)
+              return m.group(1) if m else ""
+
+          prev_android_ver = marker("Android-Version").lstrip("v")
+          prev_android_sha = marker("Android-SHA") or marker("Commit")
+          prev_desktop_ver = marker("Desktop-Version").lstrip("v")
+          prev_desktop_sha = marker("Desktop-SHA")
+          prev_commit = marker("Commit")
+
+          def changed_since(base_sha, prefixes):
+              if event != "push" or not base_sha:
+                  return True
+              try:
+                  diff = subprocess.check_output(
+                      ["git", "diff", "--name-only", f"{base_sha}..{head_sha}"],
+                      text=True,
+                  ).splitlines()
+              except Exception:
+                  return True
+              return any(p.startswith(tuple(prefixes)) or p in prefixes for p in diff)
+
+          android_prefixes = [
+              "androidApp/",
+              "shared/",
+              "gradle/",
+              "build.gradle.kts",
+              "settings.gradle.kts",
+              "gradle.properties",
+          ]
+          desktop_prefixes = ["synco-desktop/"]
+
+          android_changed = (not has_prev_apk) or (not prev_android_ver) or changed_since(prev_android_sha or prev_commit, android_prefixes)
+          desktop_changed = (not has_prev_exe) or (not prev_desktop_ver) or changed_since(prev_desktop_sha, desktop_prefixes)
+
+          release_version = f"0.1.{run_num}"
+          android_version = release_version if android_changed else prev_android_ver
+          android_sha = head_sha if android_changed else prev_android_sha
+          desktop_version = release_version if desktop_changed else prev_desktop_ver
+          desktop_sha = head_sha if desktop_changed else prev_desktop_sha
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          with open(out_path, "a", encoding="utf-8") as f:
+              f.write(f"android_changed={'true' if android_changed else 'false'}\n")
+              f.write(f"desktop_changed={'true' if desktop_changed else 'false'}\n")
+              f.write(f"android_version={android_version}\n")
+              f.write(f"android_sha={android_sha}\n")
+              f.write(f"desktop_version={desktop_version}\n")
+              f.write(f"desktop_sha={desktop_sha}\n")
+              f.write(f"release_version={release_version}\n")
+              f.write(f"has_prev_apk={'true' if has_prev_apk else 'false'}\n")
+              f.write(f"has_prev_exe={'true' if has_prev_exe else 'false'}\n")
+          print(f"android_changed={android_changed} ({android_version} @ {android_sha[:7]})")
+          print(f"desktop_changed={desktop_changed} ({desktop_version} @ {desktop_sha[:7]})")
+          PY
+
+      - name: Export change flags
+        id: changes
+        run: |
+          echo "android_changed=${{ steps.versions.outputs.android_changed }}" >> "$GITHUB_OUTPUT"
+          echo "desktop_changed=${{ steps.versions.outputs.desktop_changed }}" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: detect
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        if: needs.detect.outputs.android_changed == 'true' || github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Set up JDK 17
+        if: needs.detect.outputs.android_changed == 'true' || github.event_name == 'pull_request'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Android SDK
+        if: needs.detect.outputs.android_changed == 'true' || github.event_name == 'pull_request'
         uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
 
       - name: Install Android SDK packages
+        if: needs.detect.outputs.android_changed == 'true' || github.event_name == 'pull_request'
         run: |
           sdkmanager \
             "platforms;android-35" \
@@ -38,11 +165,13 @@ jobs:
             "ndk;27.2.12479018"
 
       - name: Set up Gradle
+        if: needs.detect.outputs.android_changed == 'true' || github.event_name == 'pull_request'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
 
       - name: Restore persistent debug keystore
+        if: needs.detect.outputs.android_changed == 'true' || github.event_name == 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
         run: |
@@ -52,7 +181,6 @@ jobs:
             printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KS_PATH"
             cp "$KS_PATH" "$HOME/.android/debug.keystore"
             echo "SYNCO_DEBUG_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
-            echo "Restored persistent debug keystore:"
             keytool -list -v -keystore "$KS_PATH" -storepass android -alias androiddebugkey | grep -E "Owner:|SHA256:"
           elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
             echo "::error::ANDROID_DEBUG_KEYSTORE_BASE64 secret is required on main to prevent APK signature conflicts."
@@ -62,24 +190,123 @@ jobs:
           fi
 
       - name: Run shared unit tests and build Android debug APK
+        if: needs.detect.outputs.android_changed == 'true' || github.event_name == 'pull_request'
         run: gradle :shared:testDebugUnitTest :androidApp:assembleDebug --stacktrace
 
       - name: Verify APK signing certificate
+        if: needs.detect.outputs.android_changed == 'true' || github.event_name == 'pull_request'
         run: |
           APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
           "$APKSIGNER" verify --print-certs androidApp/build/outputs/apk/debug/androidApp-debug.apk
 
-      - name: Prepare release APKs and notes
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Stage newly built APK
+        if: github.event_name == 'push' && needs.detect.outputs.android_changed == 'true'
         run: |
-          APP_VERSION="0.1.${{ github.run_number }}"
-          VERSIONED_APK="Synco-v${APP_VERSION}.apk"
+          mkdir -p staged-apk
+          cp androidApp/build/outputs/apk/debug/androidApp-debug.apk staged-apk/Synco-debug.apk
+          cp androidApp/build/outputs/apk/debug/androidApp-debug.apk "staged-apk/Synco-v${{ needs.detect.outputs.android_version }}.apk"
+
+      - name: Carry forward unchanged APK from latest release
+        if: github.event_name == 'push' && needs.detect.outputs.android_changed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p staged-apk
+          gh release download latest --repo "${{ github.repository }}" --pattern "Synco-debug.apk" --dir staged-apk
+          cp staged-apk/Synco-debug.apk "staged-apk/Synco-v${{ needs.detect.outputs.android_version }}.apk"
+
+      - name: Upload APK artifact
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: synco-apk
+          path: staged-apk/*
+
+  desktop:
+    needs: detect
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        if: needs.detect.outputs.desktop_changed == 'true' || github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Rust toolchain
+        if: needs.detect.outputs.desktop_changed == 'true' || github.event_name == 'pull_request'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test and build Synco Desktop (Windows)
+        if: needs.detect.outputs.desktop_changed == 'true' || github.event_name == 'pull_request'
+        working-directory: synco-desktop
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+          SYNCO_GIT_SHA: ${{ github.sha }}
+        run: |
+          cargo test --workspace
+          cargo build --release
+
+      - name: Stage newly built EXE
+        if: github.event_name == 'push' && needs.detect.outputs.desktop_changed == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path staged-exe | Out-Null
+          Copy-Item synco-desktop/target/release/synco-app.exe staged-exe/Synco-Desktop.exe
+          Copy-Item synco-desktop/target/release/synco-app.exe "staged-exe/Synco-Desktop-v${{ needs.detect.outputs.desktop_version }}.exe"
+
+      - name: Carry forward unchanged EXE from latest release
+        if: github.event_name == 'push' && needs.detect.outputs.desktop_changed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path staged-exe | Out-Null
+          gh release download latest --repo "${{ github.repository }}" --pattern "Synco-Desktop.exe" --dir staged-exe
+          Copy-Item staged-exe/Synco-Desktop.exe "staged-exe/Synco-Desktop-v${{ needs.detect.outputs.desktop_version }}.exe"
+
+      - name: Upload EXE artifact
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: synco-exe
+          path: staged-exe/*
+
+  release:
+    needs: [detect, android, desktop]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.detect.outputs.android_changed == 'true' || needs.detect.outputs.desktop_changed == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download APK and EXE artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Prepare paired release notes
+        run: |
+          RELEASE_VERSION="${{ needs.detect.outputs.release_version }}"
+          ANDROID_VERSION="${{ needs.detect.outputs.android_version }}"
+          DESKTOP_VERSION="${{ needs.detect.outputs.desktop_version }}"
+          ANDROID_SHA="${{ needs.detect.outputs.android_sha }}"
+          DESKTOP_SHA="${{ needs.detect.outputs.desktop_sha }}"
+          ANDROID_CHANGED="${{ needs.detect.outputs.android_changed }}"
+          DESKTOP_CHANGED="${{ needs.detect.outputs.desktop_changed }}"
           RELEASE_NOTES_PATH="$RUNNER_TEMP/release-notes.md"
-          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
-          echo "VERSIONED_APK=$VERSIONED_APK" >> "$GITHUB_ENV"
+
           echo "RELEASE_NOTES_PATH=$RELEASE_NOTES_PATH" >> "$GITHUB_ENV"
-          cp androidApp/build/outputs/apk/debug/androidApp-debug.apk Synco-debug.apk
-          cp androidApp/build/outputs/apk/debug/androidApp-debug.apk "$VERSIONED_APK"
+          mkdir -p out-latest out-versioned
+          cp release-assets/synco-apk/Synco-debug.apk out-latest/Synco-debug.apk
+          cp release-assets/synco-exe/Synco-Desktop.exe out-latest/Synco-Desktop.exe
+          cp "release-assets/synco-apk/Synco-v${ANDROID_VERSION}.apk" "out-versioned/Synco-v${ANDROID_VERSION}.apk"
+          cp "release-assets/synco-exe/Synco-Desktop-v${DESKTOP_VERSION}.exe" "out-versioned/Synco-Desktop-v${DESKTOP_VERSION}.exe"
 
           PREV_TAG="$(git tag --sort=-creatordate | grep -E '^v[0-9]+' | head -n 1 || true)"
           if [ -n "$PREV_TAG" ] && [ "$(git rev-parse "$PREV_TAG")" != "$(git rev-parse HEAD)" ]; then
@@ -88,10 +315,10 @@ jobs:
             RANGE="HEAD~1..HEAD"
           fi
 
-          python3 - "$RANGE" "$RELEASE_NOTES_PATH" "${{ github.sha }}" << 'PY'
+          python3 - "$RANGE" "$RELEASE_NOTES_PATH" "${{ github.sha }}" "$ANDROID_VERSION" "$ANDROID_SHA" "$ANDROID_CHANGED" "$DESKTOP_VERSION" "$DESKTOP_SHA" "$DESKTOP_CHANGED" << 'PY'
           import re, subprocess, sys
 
-          rev_range, out_path, sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          rev_range, out_path, head_sha, a_ver, a_sha, a_chg, d_ver, d_sha, d_chg = sys.argv[1:10]
           raw = subprocess.check_output(
               ["git", "log", "--no-merges", "--pretty=format:%s", rev_range],
               text=True,
@@ -115,44 +342,48 @@ jobs:
               cleaned = clean_subject(line)
               if cleaned and cleaned not in bullets:
                   bullets.append(cleaned)
-
-          if not bullets:
-              for line in raw:
-                  cleaned = clean_subject(line)
-                  if cleaned and cleaned not in bullets:
-                      bullets.append(cleaned)
-
           if not bullets:
               bullets = ["Bug fixes and performance improvements."]
+
+          a_status = "updated" if a_chg == "true" else "unchanged (carried forward)"
+          d_status = "updated" if d_chg == "true" else "unchanged (carried forward)"
 
           with open(out_path, "w", encoding="utf-8") as f:
               for b in bullets[:8]:
                   f.write(f"- {b}\n")
-              f.write(f"\nCommit: {sha}\n")
+              f.write("\n### Included Builds\n")
+              f.write(f"- Android APK: `v{a_ver}` — {a_status}\n")
+              f.write(f"- Windows Desktop EXE: `v{d_ver}` — {d_status}\n")
+              f.write("\n---\n")
+              f.write(f"Android-Version: v{a_ver}\n")
+              f.write(f"Android-SHA: {a_sha}\n")
+              f.write(f"Desktop-Version: v{d_ver}\n")
+              f.write(f"Desktop-SHA: {d_sha}\n")
+              f.write(f"Commit: {head_sha}\n")
           PY
 
-          echo "--- Generated release notes ---"
           cat "$RELEASE_NOTES_PATH"
 
       - name: Update rolling latest GitHub Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Synco Latest (v${{ env.APP_VERSION }})
+          name: Synco Latest (Android v${{ needs.detect.outputs.android_version }} / Desktop v${{ needs.detect.outputs.desktop_version }})
           body_path: ${{ env.RELEASE_NOTES_PATH }}
           prerelease: true
           make_latest: "false"
           overwrite_files: true
-          files: Synco-debug.apk
+          files: |
+            out-latest/Synco-debug.apk
+            out-latest/Synco-Desktop.exe
 
       - name: Publish versioned GitHub Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ env.APP_VERSION }}
-          name: Synco v${{ env.APP_VERSION }}
+          tag_name: v${{ needs.detect.outputs.release_version }}
+          name: Synco v${{ needs.detect.outputs.release_version }} (Android v${{ needs.detect.outputs.android_version }} / Desktop v${{ needs.detect.outputs.desktop_version }})
           body_path: ${{ env.RELEASE_NOTES_PATH }}
           prerelease: false
           make_latest: "true"
-          files: ${{ env.VERSIONED_APK }}
+          files: |
+            out-versioned/*

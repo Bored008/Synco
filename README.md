@@ -39,7 +39,8 @@ Live room capture alongside the **Tune** and **Profile** views implementing [doc
 - **Real Opus compression** (`48 kHz`, stereo, `10 ms` frames, `128 kbps`, restricted low-delay) statically linked from `libopus v1.5.2`.
 - **Per-device earbud trim** (`-500..+500 ms`) to cancel SBC, AAC, aptX, and LDAC Bluetooth latency differences.
 - **Local profiles & live Room Members** — display name (used for room name, NSD, QR link, and `Rejoin:` instead of hardware model numbers) + curated circular avatar colors, live member count with `HOST` and `DJ` badges, and adaptive monochrome Android 13+ launcher icon.
-- **In-app updater & versioned releases** — fetches the rolling `latest` release plus archived `v0.1.<run>` builds with plain-English **What's New** notes.
+- **Windows Desktop Companion (`synco-desktop`)** — standalone native Rust app with **pre-volume Windows process loopback** (laptop speakers at `0%` or muted while connected phones keep playing at full independent volume), live **Stream Jitter / DJ Packet Jitter / Latency Graph** with `Min` / `Avg` / `Max` / `Jitter` / `Current ms`, self-host filtering in **Nearby Rooms**, zero console window in release `.exe`, and platform-scoped update notifications.
+- **Independent paired releases & updaters** — every GitHub Release includes **both** the Android APK and Windows Desktop EXE. When only one platform changes, the unchanged binary and version are carried forward as-is, and only the updated platform shows an in-app update popup.
 
 ---
 
@@ -137,7 +138,9 @@ Port defaults to `49152` when omitted. Supports IPv4, hostnames, and bracketed I
 3. Click **Sync Project with Gradle Files**, then press **Run**.
 
 ### Option 3: Windows Desktop Companion (`synco-desktop`)
-A standalone **8.04 MB** native Rust binary (`eframe`/`egui` + `cpal` WASAPI loopback + statically linked `libopus`) that hosts system audio (including DRM-blocked apps like Spotify), listens to phone hosts, and supports DJ uplink handoff over the exact same LAN protocol.
+Download **`Synco-Desktop.exe`** directly from the [latest GitHub Release](https://github.com/Bored008/Synco/releases/latest) (pairs with `Synco-v<version>.apk` in the same release). The release binary runs as a clean native window with no background terminal.
+
+To build from source instead:
 
 ```powershell
 cd synco-desktop
@@ -147,6 +150,11 @@ cargo test --workspace
 cargo build --release
 .\target\release\synco-app.exe
 ```
+
+#### Independent APK & EXE Versioning
+Every release carries both platform binaries alongside explicit per-platform version tags (`Android-Version`/`Android-SHA` and `Desktop-Version`/`Desktop-SHA`):
+- Changing only `synco-desktop/` bumps **Desktop** and carries the previous **Android APK** unchanged (update popup appears only on Desktop).
+- Changing only `androidApp/` or `shared/` bumps **Android** and carries the previous **Desktop EXE** unchanged (update popup appears only on Android).
 
 ---
 
@@ -227,6 +235,6 @@ Synco/
 
 - **Android app:** Built with `Oboe + Opus`, shared unit tests passing, CI workflow on Gradle `8.13` / AGP `8.13.2`, versioned GitHub Releases + rolling `latest` prerelease with plain-English **What's New** notes.
 - **Shipped UI & room features:** Transparent `SyncoLogo` + adaptive monochrome icon, `Home / Host / Scan / Tune / Profile` bottom bar, QR + ephemeral hotspot pairing, one-tap **Rejoin**, **Profile** editor (display name & avatar colors), live **Room Members** with `HOST`/`DJ` badges, **Pass the Aux** DJ switching, shared audio-focus/ducking/auto-resume controller, bounded remote-DJ buffer (`100 ms` cap), and live **Latency Graph** / **DJ Packet Jitter** in **Tune**.
-- **Windows desktop companion (Rust):** Built in `synco-desktop/` (`8.04 MB` release `.exe`, 28/28 unit/integration tests passing, clippy & rustfmt clean) with WASAPI loopback Host mode, Listener mode, DJ uplink, QR pairing, mDNS discovery, and live jitter graph.
+- **Windows desktop companion (Rust):** Built in `synco-desktop/` (windowed release `.exe` with no console, pre-volume Windows process loopback capture, independent device volume, live Stream Jitter / Latency Graph with Min/Avg/Max/Jitter, self-host filtering, DJ uplink, QR pairing, mDNS discovery, and Desktop-scoped update checks).
 - **Next — Live hardware tuning:** Test PC Host (Spotify) → Phone, Phone Host → PC, and remote-DJ handoff on real LAN/hotspot hardware and tune playout delay across Bluetooth earbuds.
 - **Next — iOS audio backend (v2):** Native `AVAudioEngine` playback in `iosApp/` (requires macOS + Xcode for `.ipa` builds).

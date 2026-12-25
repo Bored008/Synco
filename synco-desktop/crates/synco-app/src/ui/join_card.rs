@@ -208,14 +208,30 @@ impl SyncoDesktopApp {
         // Slight outward clip margin so 1.5px room card borders never clip!
         list_ui.set_clip_rect(list_inner.expand(3.0));
 
-        let discovered = self
+        let discovered_all = self
             .browser
             .as_ref()
             .map(|b| b.snapshot())
             .unwrap_or_default();
+        let host_snap = self.host.as_ref().map(|e| e.subscribe().borrow().clone());
+        let discovered: Vec<_> = discovered_all
+            .into_iter()
+            .filter(|h| !is_own_host(host_snap.as_ref(), &h.host, h.port, &h.display_name))
+            .collect();
+        let last_addr_is_self = if self.config.last_host_addr.is_empty() {
+            false
+        } else if let Some((lip, lport)) = super::parse_host_target(&self.config.last_host_addr) {
+            is_own_host(host_snap.as_ref(), &lip.to_string(), lport, "")
+        } else {
+            false
+        };
         if discovered.is_empty() {
             let mut y_off = 0.0;
-            if !self.config.last_host_addr.is_empty() && !is_connected {
+            if !self.config.last_host_addr.is_empty()
+                && !is_connected
+                && host_snap.is_none()
+                && !last_addr_is_self
+            {
                 let last_addr = self.config.last_host_addr.clone();
                 let rrect = Rect::from_min_size(list_inner.min, vec2(list_inner.width(), 58.0));
                 list_ui
@@ -279,17 +295,28 @@ impl SyncoDesktopApp {
                 pos2(list_inner.left(), list_inner.top() + y_off),
                 vec2(list_inner.width(), rem_h),
             );
+            let (empty_title, empty_sub) = if host_snap.is_some() {
+                (
+                    "You're hosting on this device.",
+                    "Other phones and PCs hosting on this Wi-Fi will appear here.",
+                )
+            } else {
+                (
+                    "Listening for _synco._tcp rooms on your LAN…",
+                    "Start hosting on a phone or PC on this Wi-Fi to appear here automatically.",
+                )
+            };
             list_ui.painter().text(
                 pos2(empty_rect.center().x, empty_rect.center().y - 8.0),
                 Align2::CENTER_CENTER,
-                "Listening for _synco._tcp rooms on your LAN…",
+                empty_title,
                 theme::body_font(12.5),
                 theme::INK,
             );
             list_ui.painter().text(
                 pos2(empty_rect.center().x, empty_rect.center().y + 12.0),
                 Align2::CENTER_CENTER,
-                "Start hosting on a phone or PC on this Wi-Fi to appear here automatically.",
+                empty_sub,
                 theme::body_font(11.5),
                 theme::MUTED_INK,
             );
@@ -439,5 +466,67 @@ impl SyncoDesktopApp {
         {
             self.show_paste_modal = true;
         }
+    }
+}
+
+fn is_own_host(
+    host_snap: Option<&synco_net::HostSnapshot>,
+    candidate_host: &str,
+    candidate_port: u16,
+    candidate_name: &str,
+) -> bool {
+    let Some(snap) = host_snap else {
+        return false;
+    };
+    if !snap.running {
+        return false;
+    }
+    let same_port = candidate_port == snap.control_port;
+    if same_port && (candidate_host == snap.local_ip || candidate_host == "127.0.0.1") {
+        return true;
+    }
+    if same_port
+        && !candidate_name.is_empty()
+        && candidate_name.eq_ignore_ascii_case(&snap.host_name)
+    {
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use synco_net::HostSnapshot;
+
+    #[test]
+    fn filters_own_host_by_ip_port_or_name() {
+        let snap = HostSnapshot {
+            running: true,
+            local_ip: "10.150.221.66".into(),
+            control_port: 49152,
+            host_name: "DESKTOP-1FFK105".into(),
+            ..Default::default()
+        };
+        assert!(is_own_host(
+            Some(&snap),
+            "10.150.221.66",
+            49152,
+            "DESKTOP-1FFK105"
+        ));
+        assert!(is_own_host(Some(&snap), "127.0.0.1", 49152, "Other"));
+        assert!(is_own_host(
+            Some(&snap),
+            "192.168.1.9",
+            49152,
+            "desktop-1ffk105"
+        ));
+        assert!(!is_own_host(
+            Some(&snap),
+            "10.150.221.245",
+            49152,
+            "Pixel-8"
+        ));
+        assert!(!is_own_host(None, "10.150.221.66", 49152, "DESKTOP-1FFK105"));
     }
 }

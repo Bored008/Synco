@@ -1,6 +1,6 @@
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, Frame, Layout, Margin, Pos2, Rect, RichText,
-    Rounding, Sense, Shape, Stroke, UiBuilder, Vec2,
+    self, pos2, vec2, Align, Align2, Color32, Layout, Pos2, Rect, RichText, Rounding, Sense, Shape,
+    Stroke, UiBuilder, Vec2,
 };
 use synco_net::QrMatrix;
 
@@ -271,21 +271,6 @@ pub(super) fn neo_slider(
     changed
 }
 
-pub(super) fn draw_mini_stat_pill(ui: &mut egui::Ui, label: &str) {
-    Frame::none()
-        .fill(theme::SUBTLE)
-        .stroke(Stroke::new(1.0_f32, theme::INK))
-        .rounding(Rounding::same(999.0))
-        .inner_margin(Margin::symmetric(8.0, 2.0))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(label)
-                    .font(theme::mono_font(10.0))
-                    .color(theme::INK),
-            );
-        });
-}
-
 pub(super) fn draw_avatar_at(
     painter: &egui::Painter,
     center: Pos2,
@@ -374,71 +359,151 @@ pub(super) fn draw_figma_latency_graph(painter: &egui::Painter, rect: Rect, hist
     painter.rect_filled(rect, Rounding::same(14.0), theme::PURE_WHITE);
     painter.rect_stroke(rect, Rounding::same(14.0), Stroke::new(1.5_f32, theme::INK));
 
-    let pad_x = 12.0;
-    let pad_top = 12.0;
-    let pad_bottom = 20.0;
+    let y_axis_w = 34.0;
+    let pad_right = 14.0;
+    let pad_top = 14.0;
+    let pad_bottom = 26.0;
     let plot = Rect::from_min_max(
-        pos2(rect.left() + pad_x, rect.top() + pad_top),
-        pos2(rect.right() - pad_x, rect.bottom() - pad_bottom),
+        pos2(rect.left() + y_axis_w + 6.0, rect.top() + pad_top),
+        pos2(rect.right() - pad_right, rect.bottom() - pad_bottom),
     );
-
-    let max_ms = history.iter().copied().fold(28.0f32, f32::max).max(10.0);
-    let ideal_ms = 20.0_f32.min(max_ms * 0.85);
-    let target_y = plot.bottom() - (ideal_ms / max_ms).clamp(0.0, 1.0) * plot.height();
-
-    // Dashed green ideal line
-    let mut x = plot.left();
-    while x < plot.right() {
-        let x2 = (x + 6.0).min(plot.right());
-        painter.line_segment(
-            [pos2(x, target_y), pos2(x2, target_y)],
-            Stroke::new(1.4_f32, theme::SUCCESS_GREEN),
-        );
-        x += 10.0;
+    if plot.width() < 16.0 || plot.height() < 16.0 {
+        return;
     }
-    painter.text(
-        pos2(plot.right(), target_y - 9.0),
-        Align2::RIGHT_CENTER,
-        "20 ms Ideal",
-        theme::display_font(9.5),
-        theme::SUCCESS_GREEN,
-    );
 
-    // Smooth Cobalt line
-    if history.len() >= 2 {
-        let pts: Vec<Pos2> = history
-            .iter()
-            .enumerate()
-            .map(|(i, &ms)| {
-                let t = i as f32 / (history.len() - 1) as f32;
-                pos2(
-                    plot.left() + t * plot.width(),
-                    plot.bottom() - (ms / max_ms).clamp(0.0, 1.0) * plot.height(),
-                )
-            })
-            .collect();
-        painter.add(Shape::line(pts, Stroke::new(2.2_f32, theme::HOST_COBALT)));
+    let raw_max = history.iter().copied().fold(0.0f32, f32::max);
+    let y_max_int = if history.is_empty() {
+        40
     } else {
-        let y = plot.center().y + 6.0;
+        (((raw_max * 1.25).max(26.0).ceil() as i32) + 1) / 2 * 2
+    };
+    let y_max = y_max_int as f32;
+    let y_mid_int = y_max_int / 2;
+
+    // Horizontal dashed gridlines & Y-axis numeric labels
+    let grid_color = Color32::from_rgba_unmultiplied(0x1B, 0x1F, 0x27, 36);
+    for (frac, label) in [
+        (0.0_f32, format!("{y_max_int}")),
+        (0.5_f32, format!("{y_mid_int}")),
+        (1.0_f32, "0 ms".to_string()),
+    ] {
+        let gy = plot.top() + frac * plot.height();
+        let mut x = plot.left();
+        while x < plot.right() {
+            let x2 = (x + 5.0).min(plot.right());
+            painter.line_segment([pos2(x, gy), pos2(x2, gy)], Stroke::new(1.0_f32, grid_color));
+            x += 10.0;
+        }
+        painter.text(
+            pos2(plot.left() - 6.0, gy),
+            Align2::RIGHT_CENTER,
+            label,
+            theme::mono_font(9.0),
+            theme::MUTED_INK,
+        );
+    }
+
+    // Dashed green ideal target reference line (20 ms)
+    let ideal_ms = 20.0_f32;
+    if ideal_ms <= y_max {
+        let target_y = plot.bottom() - (ideal_ms / y_max).clamp(0.0, 1.0) * plot.height();
+        let mut x = plot.left();
+        while x < plot.right() {
+            let x2 = (x + 6.0).min(plot.right());
+            painter.line_segment(
+                [pos2(x, target_y), pos2(x2, target_y)],
+                Stroke::new(1.3_f32, theme::SUCCESS_GREEN),
+            );
+            x += 10.0;
+        }
+        painter.text(
+            pos2(plot.right(), (target_y - 8.0).max(plot.top() + 5.0)),
+            Align2::RIGHT_CENTER,
+            "20 ms Ideal",
+            theme::display_font(8.5),
+            theme::SUCCESS_GREEN,
+        );
+    }
+
+    // Waveform curve with soft fill + live point marker
+    if history.is_empty() {
+        let y = plot.center().y;
         painter.line_segment(
             [pos2(plot.left(), y), pos2(plot.right(), y)],
-            Stroke::new(1.8_f32, theme::HOST_COBALT),
+            Stroke::new(
+                1.8_f32,
+                Color32::from_rgba_unmultiplied(0x2D, 0x55, 0xD6, 85),
+            ),
         );
+    } else {
+        let pts: Vec<Pos2> = if history.len() == 1 {
+            let y = plot.bottom() - (history[0] / y_max).clamp(0.0, 1.0) * plot.height();
+            vec![pos2(plot.left(), y), pos2(plot.right(), y)]
+        } else {
+            history
+                .iter()
+                .enumerate()
+                .map(|(i, &ms)| {
+                    let t = i as f32 / (history.len() - 1) as f32;
+                    pos2(
+                        plot.left() + t * plot.width(),
+                        plot.bottom() - (ms / y_max).clamp(0.0, 1.0) * plot.height(),
+                    )
+                })
+                .collect()
+        };
+
+        // Per-segment area fill hugs the curve cleanly (avoids convex_polygon artifacts)
+        let fill_color = Color32::from_rgba_unmultiplied(0x2D, 0x55, 0xD6, 30);
+        for w in pts.windows(2) {
+            painter.add(Shape::convex_polygon(
+                vec![
+                    w[0],
+                    w[1],
+                    pos2(w[1].x, plot.bottom()),
+                    pos2(w[0].x, plot.bottom()),
+                ],
+                fill_color,
+                Stroke::NONE,
+            ));
+        }
+
+        painter.add(Shape::line(
+            pts.clone(),
+            Stroke::new(2.2_f32, theme::HOST_COBALT),
+        ));
+
+        if let Some(&last) = pts.last() {
+            painter.circle_filled(
+                last,
+                6.5,
+                Color32::from_rgba_unmultiplied(0x2D, 0x55, 0xD6, 52),
+            );
+            painter.circle_filled(last, 4.2, theme::PURE_WHITE);
+            painter.circle_filled(last, 2.8, theme::HOST_COBALT);
+        }
     }
 
-    // Bottom labels
+    // X-axis footer labels
     painter.text(
-        pos2(plot.left(), rect.bottom() - 9.0),
+        pos2(plot.left(), rect.bottom() - 10.0),
         Align2::LEFT_CENTER,
         "Older",
-        theme::mono_font(9.5),
+        theme::mono_font(9.0),
         theme::MUTED_INK,
     );
     painter.text(
-        pos2(plot.right(), rect.bottom() - 9.0),
+        pos2(plot.center().x, rect.bottom() - 10.0),
+        Align2::CENTER_CENTER,
+        format!("{} samples", history.len()),
+        theme::mono_font(9.0),
+        theme::MUTED_INK,
+    );
+    painter.text(
+        pos2(plot.right(), rect.bottom() - 10.0),
         Align2::RIGHT_CENTER,
         "Now",
-        theme::mono_font(9.5),
+        theme::mono_font(9.0),
         theme::MUTED_INK,
     );
 }

@@ -3,13 +3,12 @@ use std::sync::Arc;
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Layout, Rect, RichText, Rounding, Sense, Stroke, UiBuilder,
 };
-use synco_core::control_message::{MAX_EARBUD_OFFSET_MS, MIN_EARBUD_OFFSET_MS};
+use synco_core::control_message::{is_host_source_id, MAX_EARBUD_OFFSET_MS, MIN_EARBUD_OFFSET_MS};
+use synco_core::LatencyTelemetry;
 
 use crate::theme;
 
-use super::widgets::{
-    centered_neo_button, draw_figma_latency_graph, draw_mini_stat_pill, neo_slider,
-};
+use super::widgets::{centered_neo_button, draw_figma_latency_graph, neo_slider};
 use super::{SyncoDesktopApp, CARD_GAP};
 
 impl SyncoDesktopApp {
@@ -34,13 +33,23 @@ impl SyncoDesktopApp {
             p.rect_stroke(r, rounding, Stroke::new(1.5_f32, theme::INK));
         }
 
+        let host_snap = self.host.as_ref().map(|e| e.subscribe().borrow().clone());
         let listener_snap = self
             .listener
             .as_ref()
             .map(|e| e.subscribe().borrow().clone());
-        let is_hosting = self.host.is_some();
+        let is_hosting = host_snap.is_some();
+        let is_remote_dj = host_snap
+            .as_ref()
+            .map(|s| !is_host_source_id(&s.active_source_id))
+            .unwrap_or(false);
         let is_synced = listener_snap.as_ref().map(|s| s.synced).unwrap_or(false);
         let is_active = is_hosting || listener_snap.as_ref().map(|s| s.connected).unwrap_or(false);
+        let audio_level = if is_hosting {
+            host_snap.as_ref().map(|s| s.audio_level).unwrap_or(0.0)
+        } else {
+            listener_snap.as_ref().map(|s| s.audio_level).unwrap_or(0.0)
+        };
 
         // ── LEFT CARD: Stacked NOW SYNCING (top half) + EARBUD LATENCY TRIM (bottom half) ──
         let mid_y = (left_card.top() + left_card.height() * 0.52).round();
@@ -88,28 +97,32 @@ impl SyncoDesktopApp {
             });
         });
 
-        // Waveform visualizer (centered cleanly between header and volume)
+        // Waveform visualizer driven by real RMS audio level (subtle idle state when silent)
         let wave_y = (top_inner.top() + 44.0 + top_inner.bottom() - 26.0) * 0.5;
         let bars = 28usize;
         let bar_spacing = (top_inner.width() * 0.72 / bars as f32).clamp(6.0, 12.0);
         let wave_start = top_inner.left();
         let t = ui.input(|i| i.time) as f32;
+        let scaled_level = (audio_level * 4.0).clamp(0.0, 1.0);
+        let has_signal = is_active && scaled_level > 0.02;
         for i in 0..bars {
             let phase = i as f32 * 0.52;
-            let amp = if is_active {
-                0.35 + 0.65
-                    * ((t * 5.2 + phase).sin().abs() * 0.7
-                        + (t * 2.7 + phase * 1.4).cos().abs() * 0.3)
+            let amp = if has_signal {
+                let shape = 0.45
+                    + 0.55
+                        * ((t * 5.2 + phase).sin().abs() * 0.7
+                            + (t * 2.7 + phase * 1.4).cos().abs() * 0.3);
+                (scaled_level * shape).clamp(0.12, 1.0)
             } else {
-                0.28 + 0.24 * (phase.sin().abs())
+                0.10 + 0.08 * (phase.sin().abs())
             };
-            let h = 8.0 + amp * 26.0;
+            let h = 6.0 + amp * 28.0;
             let x = wave_start + i as f32 * bar_spacing;
             let br = Rect::from_center_size(pos2(x + 2.5, wave_y), vec2(4.5, h));
             u1.painter().rect_filled(
                 br,
                 Rounding::same(2.5),
-                if is_active {
+                if has_signal {
                     theme::HOST_COBALT
                 } else {
                     theme::HAIRLINE
@@ -122,21 +135,21 @@ impl SyncoDesktopApp {
         u1.painter().text(
             pos2(top_inner.left(), vol_y),
             Align2::LEFT_CENTER,
-            "VOLUME",
+            if is_hosting { "LOCAL VOL" } else { "VOLUME" },
             theme::display_font(10.0),
             theme::MUTED_INK,
         );
+        let vol_range = if is_hosting { 0.0..=1.0 } else { 0.0..=1.5 };
         let vol_val = if is_hosting {
             &mut self.global_gain_ui
         } else {
             &mut self.local_gain_ui
         };
-        let vol_pct = format!("{}%", (*vol_val * 100.0).round() as i32);
         let s_rect = Rect::from_min_size(
             pos2(top_inner.left() + 62.0, vol_y - 10.0),
             vec2((top_inner.width() - 110.0).max(60.0), 20.0),
         );
-        if neo_slider(&mut u1, s_rect, vol_val, 0.0..=1.5) {
+        if neo_slider(&mut u1, s_rect, vol_val, vol_range) {
             let v = *vol_val;
             if is_hosting {
                 if let Some(engine) = &self.host {
@@ -147,6 +160,7 @@ impl SyncoDesktopApp {
                 engine.set_local_gain(v);
             }
         }
+        let vol_pct = format!("{}%", (*vol_val * 100.0).round() as i32);
         u1.painter().text(
             pos2(top_inner.right(), vol_y),
             Align2::RIGHT_CENTER,
@@ -253,49 +267,169 @@ impl SyncoDesktopApp {
         }
 
         // ── RIGHT CARD: FULL-HEIGHT LATENCY GRAPH ──
-        let history: Vec<f32> = listener_snap
-            .as_ref()
-            .map(|s| s.jitter_history.clone())
-            .unwrap_or_default();
-        let current_jitter = listener_snap.as_ref().map(|s| s.jitter_ms).unwrap_or(0.0);
-        let (min_ms, avg_ms, max_ms) = if history.is_empty() {
-            (0.0, 0.0, 0.0)
+        let telemetry: LatencyTelemetry = if is_hosting {
+            host_snap
+                .as_ref()
+                .map(|s| s.latency.clone())
+                .unwrap_or_default()
         } else {
-            let min = history.iter().copied().fold(f32::INFINITY, f32::min);
-            let max = history.iter().copied().fold(0.0f32, f32::max);
-            let avg = history.iter().sum::<f32>() / history.len() as f32;
-            (min, avg, max)
+            listener_snap
+                .as_ref()
+                .map(|s| s.latency.clone())
+                .unwrap_or_default()
+        };
+        let has_samples = !telemetry.samples_ms.is_empty();
+        let quality = telemetry.quality_label();
+        let quality_bg = match quality {
+            "Smooth" => theme::JOIN_MINT,
+            "Good" => theme::STICKER_YELLOW,
+            "Unstable" => theme::HOST_CORAL,
+            _ => theme::SUBTLE,
+        };
+        let title = if is_hosting {
+            if is_remote_dj {
+                "DJ PACKET JITTER"
+            } else {
+                "STREAM JITTER"
+            }
+        } else {
+            "LATENCY GRAPH"
+        };
+        let caption = if is_hosting {
+            if is_remote_dj {
+                "Arrival variation of the DJ's audio packets. Lower and flatter is better."
+            } else {
+                "Host audio frame timing jitter across your loopback capture stream."
+            }
+        } else {
+            "Network round-trip delay between host and this PC (lower is better)."
+        };
+        let current_text = if has_samples {
+            format!("{:.1} ms", telemetry.current_ms)
+        } else {
+            "--".to_string()
+        };
+        let min_text = if has_samples {
+            format!("{:.1} ms", telemetry.min_ms())
+        } else {
+            "--".to_string()
+        };
+        let avg_text = if has_samples {
+            format!("{:.1} ms", telemetry.avg_ms())
+        } else {
+            "--".to_string()
+        };
+        let max_text = if has_samples {
+            format!("{:.1} ms", telemetry.max_ms())
+        } else {
+            "--".to_string()
+        };
+        let jitter_text = if telemetry.samples_ms.len() >= 2 {
+            format!("±{:.1} ms", telemetry.jitter_ms())
+        } else {
+            "--".to_string()
         };
 
-        let graph_inner = right_card.shrink2(vec2(18.0, 14.0));
+        let graph_inner = right_card.shrink2(vec2(18.0, 16.0));
         let mut u2 = ui.new_child(UiBuilder::new().max_rect(graph_inner));
-        // Generous clip expansion so Standby pill & graph outer 1.5px stroke NEVER clip!
         u2.set_clip_rect(right_card);
         u2.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
             ui.label(
-                RichText::new("LATENCY GRAPH")
-                    .font(theme::display_font(11.0))
+                RichText::new(title)
+                    .font(theme::display_font(12.0))
                     .color(theme::INK),
             );
+            theme::draw_pill(ui, quality, quality_bg, theme::INK);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
-                let j_text = if history.is_empty() {
-                    "Standby".to_string()
-                } else {
-                    format!("Jitter {current_jitter:.1}ms")
-                };
-                draw_mini_stat_pill(ui, &j_text);
-                if !history.is_empty() {
-                    draw_mini_stat_pill(ui, &format!("Max {max_ms:.0}ms"));
-                    draw_mini_stat_pill(ui, &format!("Avg {avg_ms:.0}ms"));
-                    draw_mini_stat_pill(ui, &format!("Min {min_ms:.0}ms"));
-                }
+                theme::draw_pill(ui, &current_text, theme::HOST_COBALT_SOFT, theme::INK);
             });
         });
-        let plot_rect = Rect::from_min_max(
-            pos2(graph_inner.left(), graph_inner.top() + 30.0),
-            graph_inner.max,
+        let cap_y = graph_inner.top() + 33.0;
+        u2.painter().text(
+            pos2(graph_inner.left(), cap_y),
+            Align2::LEFT_CENTER,
+            caption,
+            theme::body_font(10.5),
+            theme::MUTED_INK,
         );
-        draw_figma_latency_graph(u2.painter(), plot_rect, &history);
+
+        let show_drift = telemetry.is_locked && !is_hosting;
+        let div_gap = 12.0;
+        let stats_h = if show_drift { 54.0 } else { 32.0 };
+        let plot_top = cap_y + 15.0;
+        let plot_bottom = (graph_inner.bottom() - stats_h - div_gap).max(plot_top + 60.0);
+        let plot_rect = Rect::from_min_max(
+            pos2(graph_inner.left(), plot_top),
+            pos2(graph_inner.right(), plot_bottom),
+        );
+        draw_figma_latency_graph(u2.painter(), plot_rect, &telemetry.samples_ms);
+
+        // Bottom Min / Avg / Max / Jitter summary row
+        let div_y = plot_bottom + div_gap;
+        u2.painter().line_segment(
+            [
+                pos2(graph_inner.left(), div_y),
+                pos2(graph_inner.right(), div_y),
+            ],
+            Stroke::new(1.0_f32, theme::HAIRLINE),
+        );
+        let stats_bottom = if show_drift {
+            div_y + 34.0
+        } else {
+            graph_inner.bottom()
+        };
+        let row_y = (div_y + stats_bottom) * 0.5 + 2.0;
+        let col_count = 4.0_f32;
+        let stat_w = graph_inner.width() / col_count;
+        for (i, (lbl, val)) in [
+            ("Min", min_text),
+            ("Avg", avg_text),
+            ("Max", max_text),
+            ("Jitter", jitter_text),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = graph_inner.left() + i as f32 * stat_w;
+            if i > 0 {
+                u2.painter().line_segment(
+                    [pos2(x, row_y - 11.0), pos2(x, row_y + 11.0)],
+                    Stroke::new(1.0_f32, theme::HAIRLINE),
+                );
+            }
+            let tx = x + if i == 0 { 0.0 } else { 10.0 };
+            u2.painter().text(
+                pos2(tx, row_y - 6.0),
+                Align2::LEFT_CENTER,
+                lbl,
+                theme::display_font(9.5),
+                theme::MUTED_INK,
+            );
+            u2.painter().text(
+                pos2(tx, row_y + 8.0),
+                Align2::LEFT_CENTER,
+                val,
+                theme::mono_font(11.5),
+                theme::INK,
+            );
+        }
+        if show_drift {
+            let drift_y = graph_inner.bottom() - 7.0;
+            u2.painter().text(
+                pos2(graph_inner.left(), drift_y),
+                Align2::LEFT_CENTER,
+                "Sync drift",
+                theme::display_font(9.5),
+                theme::MUTED_INK,
+            );
+            u2.painter().text(
+                pos2(graph_inner.right(), drift_y),
+                Align2::RIGHT_CENTER,
+                format!("{:+.1} ppm", telemetry.drift_us_per_sec),
+                theme::mono_font(10.5),
+                theme::INK,
+            );
+        }
     }
 }

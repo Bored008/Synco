@@ -97,6 +97,64 @@ impl HostLatencyTracker {
     }
 }
 
+/// Summary telemetry matching `shared/src/commonMain/kotlin/com/synco/protocol/LatencyTelemetry.kt`.
+#[derive(Debug, Clone, Default)]
+pub struct LatencyTelemetry {
+    pub samples_ms: Vec<f32>,
+    pub current_ms: f32,
+    pub drift_us_per_sec: f64,
+    pub is_locked: bool,
+}
+
+impl LatencyTelemetry {
+    pub fn min_ms(&self) -> f32 {
+        self.samples_ms
+            .iter()
+            .copied()
+            .reduce(f32::min)
+            .unwrap_or(0.0)
+    }
+
+    pub fn max_ms(&self) -> f32 {
+        self.samples_ms
+            .iter()
+            .copied()
+            .reduce(f32::max)
+            .unwrap_or(0.0)
+    }
+
+    pub fn avg_ms(&self) -> f32 {
+        if self.samples_ms.is_empty() {
+            0.0
+        } else {
+            self.samples_ms.iter().sum::<f32>() / self.samples_ms.len() as f32
+        }
+    }
+
+    pub fn jitter_ms(&self) -> f32 {
+        if self.samples_ms.len() < 2 {
+            return 0.0;
+        }
+        let mut total = 0.0f32;
+        for w in self.samples_ms.windows(2) {
+            total += (w[1] - w[0]).abs();
+        }
+        total / (self.samples_ms.len() - 1) as f32
+    }
+
+    pub fn quality_label(&self) -> &'static str {
+        if self.samples_ms.is_empty() {
+            "Waiting"
+        } else if self.current_ms < 20.0 && self.jitter_ms() < 8.0 {
+            "Smooth"
+        } else if self.current_ms < 45.0 && self.jitter_ms() < 18.0 {
+            "Good"
+        } else {
+            "Unstable"
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +182,39 @@ mod tests {
         assert!(tracker.jitter_ms() > 1.0);
         assert_eq!(tracker.record_packet(500.0, false), None);
         assert_eq!(tracker.packets_since_emit, 0);
+    }
+
+    #[test]
+    fn latency_telemetry_stats_and_quality_labels() {
+        let empty = LatencyTelemetry::default();
+        assert_eq!(empty.quality_label(), "Waiting");
+        assert_eq!(empty.min_ms(), 0.0);
+        assert_eq!(empty.jitter_ms(), 0.0);
+
+        let smooth = LatencyTelemetry {
+            samples_ms: vec![4.0, 6.0, 8.0, 6.0],
+            current_ms: 6.0,
+            drift_us_per_sec: -1.2,
+            is_locked: true,
+        };
+        assert_eq!(smooth.min_ms(), 4.0);
+        assert_eq!(smooth.max_ms(), 8.0);
+        assert!((smooth.avg_ms() - 6.0).abs() < 1e-5);
+        assert!((smooth.jitter_ms() - 2.0).abs() < 1e-5);
+        assert_eq!(smooth.quality_label(), "Smooth");
+
+        let good = LatencyTelemetry {
+            samples_ms: vec![20.0, 32.0, 28.0],
+            current_ms: 28.0,
+            ..Default::default()
+        };
+        assert_eq!(good.quality_label(), "Good");
+
+        let unstable = LatencyTelemetry {
+            samples_ms: vec![10.0, 60.0, 15.0],
+            current_ms: 52.0,
+            ..Default::default()
+        };
+        assert_eq!(unstable.quality_label(), "Unstable");
     }
 }

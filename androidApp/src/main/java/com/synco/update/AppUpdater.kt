@@ -34,8 +34,10 @@ object AppUpdater {
     private const val RELEASES_LIST_API_URL =
         "https://api.github.com/repos/Bored008/Synco/releases?per_page=8"
     private val SHA_REGEX = Regex("\\b([0-9a-fA-F]{40})\\b")
+    private val ANDROID_SHA_REGEX = Regex("(?im)^\\s*(?:[-*]\\s*)?Android-SHA:\\s*([0-9a-fA-F]{40})\\b")
+    private val ANDROID_VERSION_REGEX = Regex("(?im)^\\s*(?:[-*]\\s*)?Android-Version:\\s*(v?[0-9]+(?:\\.[0-9]+)*)\\b")
     private val BOILERPLATE_LINE_REGEX = Regex(
-        "^\\s*(?:[-*•]\\s*)?(?:\\*\\*)?(?:commit|sha|git\\s+sha|build\\s+sha|full\\s+changelog)(?:\\*\\*)?\\s*:.*$",
+        "^\\s*(?:[-*•]\\s*)?(?:\\*\\*)?(?:commit|sha|git\\s+sha|build\\s+sha|android-sha|android-version|desktop-sha|desktop-version|full\\s+changelog)(?:\\*\\*)?\\s*:.*$",
         RegexOption.IGNORE_CASE,
     )
     private val MARKDOWN_HEADER_REGEX = Regex("^#{1,6}\\s+.*$")
@@ -214,8 +216,8 @@ object AppUpdater {
         }
 
         val primary = latestRelease ?: versionedReleases.firstOrNull() ?: return null
-        val remoteSha = SHA_REGEX.find(primary.optString("body", ""))?.groupValues?.getOrNull(1)
-            ?: return null
+        val primaryBody = primary.optString("body", "")
+        val remoteSha = extractAndroidSha(primaryBody) ?: return null
         if (remoteSha.equals(currentSha, ignoreCase = true)) {
             return null
         }
@@ -230,21 +232,21 @@ object AppUpdater {
             downloadUrl = downloadUrl,
             sizeBytes = sizeBytes,
             publishedAt = primary.optString("published_at", ""),
-            version = newest?.version.orEmpty(),
-            releaseNotes = newest?.notes ?: cleanReleaseNotes(primary.optString("body", "")),
+            version = extractAndroidVersion(primaryBody) ?: newest?.version.orEmpty(),
+            releaseNotes = newest?.notes ?: cleanReleaseNotes(primaryBody),
             previousReleases = previous,
         )
     }
 
     private fun parseSingleRelease(json: JSONObject, currentSha: String): UpdateInfo? {
         val body = json.optString("body", "")
-        val remoteSha = SHA_REGEX.find(body)?.groupValues?.getOrNull(1) ?: return null
+        val remoteSha = extractAndroidSha(body) ?: return null
         if (remoteSha.equals(currentSha, ignoreCase = true)) {
             return null
         }
         val (downloadUrl, sizeBytes) = extractApkAsset(json) ?: return null
         val tag = json.optString("tag_name", "").trim()
-        val version = if (tag.equals("latest", ignoreCase = true)) "" else tag
+        val version = extractAndroidVersion(body) ?: if (tag.equals("latest", ignoreCase = true)) "" else tag
         return UpdateInfo(
             remoteSha = remoteSha,
             downloadUrl = downloadUrl,
@@ -254,6 +256,13 @@ object AppUpdater {
             releaseNotes = cleanReleaseNotes(body),
         )
     }
+
+    private fun extractAndroidSha(body: String): String? =
+        ANDROID_SHA_REGEX.find(body)?.groupValues?.getOrNull(1)
+            ?: SHA_REGEX.find(body)?.groupValues?.getOrNull(1)
+
+    private fun extractAndroidVersion(body: String): String? =
+        ANDROID_VERSION_REGEX.find(body)?.groupValues?.getOrNull(1)
 
     private fun extractApkAsset(json: JSONObject): Pair<String, Long>? {
         val assets = json.optJSONArray("assets") ?: return null
