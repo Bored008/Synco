@@ -355,6 +355,64 @@ pub(super) fn draw_qr_in_rect(painter: &egui::Painter, qr: &QrMatrix, rect: Rect
     }
 }
 
+/// Renders a blurred, unscannable preview of the QR code behind a frosted veil.
+pub(super) fn draw_blurred_qr_in_rect(painter: &egui::Painter, qr: &QrMatrix, rect: Rect) {
+    let quiet = 1usize;
+    let total = qr.width + quiet * 2;
+    let cell = (rect.width().min(rect.height()) / total as f32).max(1.0);
+    let side = cell * total as f32;
+    let origin = pos2(rect.center().x - side * 0.5, rect.center().y - side * 0.5);
+    let soft = Color32::from_rgba_unmultiplied(0x1B, 0x1F, 0x27, 46);
+    for y in 0..qr.width {
+        for x in 0..qr.width {
+            if qr.modules[y * qr.width + x] {
+                let c = pos2(
+                    origin.x + (x + quiet) as f32 * cell + cell * 0.5,
+                    origin.y + (y + quiet) as f32 * cell + cell * 0.5,
+                );
+                painter.circle_filled(c, cell * 1.15, soft);
+            }
+        }
+    }
+    painter.rect_filled(
+        rect,
+        Rounding::same(8.0),
+        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 155),
+    );
+}
+
+/// Vector eye icon. When `slashed` is true, renders a diagonal line across the eye (eye-off).
+pub(super) fn draw_eye_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    slashed: bool,
+    color: Color32,
+) {
+    let w = radius * 1.25;
+    let h = radius * 0.72;
+    let steps = 10usize;
+    let mut upper = Vec::with_capacity(steps + 1);
+    let mut lower = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let x = center.x - w + t * (2.0 * w);
+        let arc = (t * std::f32::consts::PI).sin();
+        upper.push(pos2(x, center.y - arc * h));
+        lower.push(pos2(x, center.y + arc * h));
+    }
+    painter.add(Shape::line(upper, Stroke::new(1.5_f32, color)));
+    painter.add(Shape::line(lower, Stroke::new(1.5_f32, color)));
+    painter.circle_filled(center, radius * 0.34, color);
+
+    if slashed {
+        let p1 = pos2(center.x - w * 0.85, center.y + h * 0.95);
+        let p2 = pos2(center.x + w * 0.85, center.y - h * 0.95);
+        painter.line_segment([p1, p2], Stroke::new(3.2_f32, theme::PURE_WHITE));
+        painter.line_segment([p1, p2], Stroke::new(1.6_f32, color));
+    }
+}
+
 pub(super) fn draw_figma_latency_graph(painter: &egui::Painter, rect: Rect, history: &[f32]) {
     painter.rect_filled(rect, Rounding::same(14.0), theme::PURE_WHITE);
     painter.rect_stroke(rect, Rounding::same(14.0), Stroke::new(1.5_f32, theme::INK));

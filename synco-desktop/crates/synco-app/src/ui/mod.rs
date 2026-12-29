@@ -40,6 +40,7 @@ pub struct SyncoDesktopApp {
     browser: Option<MdnsBrowser>,
     host: Option<Arc<HostEngine>>,
     host_qr: Option<QrMatrix>,
+    qr_hidden: bool,
     listener: Option<Arc<ListenerEngine>>,
     join_input: String,
     show_paste_modal: bool,
@@ -70,6 +71,7 @@ impl SyncoDesktopApp {
             browser,
             host: None,
             host_qr: None,
+            qr_hidden: false,
             listener: None,
             join_input,
             show_paste_modal: false,
@@ -98,6 +100,7 @@ impl SyncoDesktopApp {
         match rt.block_on(HostEngine::start(cfg)) {
             Ok(engine) => {
                 self.host_qr = generate_qr_matrix(engine.room_uri()).ok();
+                self.qr_hidden = false;
                 self.global_gain_ui = engine.subscribe().borrow().global_gain as f32;
                 self.host = Some(engine);
             }
@@ -113,6 +116,7 @@ impl SyncoDesktopApp {
             rt.block_on(engine.stop());
         }
         self.host_qr = None;
+        self.qr_hidden = false;
     }
 
     fn connect_listener(&mut self, raw: &str) {

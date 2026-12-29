@@ -10,9 +10,9 @@ use synco_core::control_message::is_host_source_id;
 use crate::theme;
 
 use super::widgets::{
-    centered_neo_button, centered_pill_button, draw_compact_pill, draw_header_icon_badge,
-    draw_member_row_frame, draw_qr_in_rect, draw_studio_card_shell, draw_styled_combo, neo_slider,
-    truncate_text_to_width, HeaderIcon,
+    centered_neo_button, centered_pill_button, draw_blurred_qr_in_rect, draw_compact_pill,
+    draw_eye_icon, draw_header_icon_badge, draw_member_row_frame, draw_qr_in_rect,
+    draw_studio_card_shell, draw_styled_combo, truncate_text_to_width, HeaderIcon,
 };
 use super::{SyncoDesktopApp, CARD_HEADER_H};
 
@@ -71,55 +71,56 @@ impl SyncoDesktopApp {
         body.set_clip_rect(body_rect);
         body.spacing_mut().item_spacing = vec2(8.0, 10.0);
 
-        // Loopback Source dropdown (full width)
-        body.label(
-            RichText::new("LOOPBACK SOURCE")
-                .font(theme::display_font(10.0))
-                .color(theme::MUTED_INK),
-        );
         let selected_label = if self.config.preferred_loopback.is_empty() {
             "System Loopback — Default Output (WASAPI)".to_string()
         } else {
             self.config.preferred_loopback.clone()
         };
-        let combo_w = content_rect.width();
-        draw_styled_combo(
-            &mut body,
-            "host_loopback_combo",
-            combo_w,
-            &selected_label,
-            |ui| {
-                if ui
-                    .selectable_value(
-                        &mut self.config.preferred_loopback,
-                        String::new(),
-                        "System Loopback — Default Output (WASAPI)",
-                    )
-                    .changed()
-                {
-                    self.config.save();
-                }
-                for dev in &self.devices {
-                    let label = if dev.is_default {
-                        format!("{} (Default)", dev.name)
-                    } else {
-                        dev.name.clone()
-                    };
+
+        if !is_live {
+            // Loopback Source dropdown (full width when idle)
+            body.label(
+                RichText::new("LOOPBACK SOURCE")
+                    .font(theme::display_font(10.0))
+                    .color(theme::MUTED_INK),
+            );
+            let combo_w = content_rect.width();
+            draw_styled_combo(
+                &mut body,
+                "host_loopback_combo",
+                combo_w,
+                &selected_label,
+                |ui| {
                     if ui
                         .selectable_value(
                             &mut self.config.preferred_loopback,
-                            dev.name.clone(),
-                            label,
+                            String::new(),
+                            "System Loopback — Default Output (WASAPI)",
                         )
                         .changed()
                     {
                         self.config.save();
                     }
-                }
-            },
-        );
+                    for dev in &self.devices {
+                        let label = if dev.is_default {
+                            format!("{} (Default)", dev.name)
+                        } else {
+                            dev.name.clone()
+                        };
+                        if ui
+                            .selectable_value(
+                                &mut self.config.preferred_loopback,
+                                dev.name.clone(),
+                                label,
+                            )
+                            .changed()
+                        {
+                            self.config.save();
+                        }
+                    }
+                },
+            );
 
-        if !is_live {
             // Idle readiness box filling nicely so Host card is balanced with Join card
             let btn_h = 44.0;
             let remaining = (content_rect.bottom() - body.cursor().top() - btn_h - 16.0).max(96.0);
@@ -174,9 +175,9 @@ impl SyncoDesktopApp {
             return;
         }
 
-        // LIVE HOSTING STATE (QR + URI/Copy + END ROOM + ROOM VOL + MEMBERS)
+        // LIVE HOSTING STATE: QR (with eye toggle) | LOOPBACK SOURCE + URI/Copy + END ROOM, then MEMBERS
         let snap = host_snap.unwrap();
-        let top_h = 126.0;
+        let top_h = 138.0;
         let (row_rect, _) =
             body.allocate_exact_size(vec2(content_rect.width(), top_h), Sense::hover());
         let qr_side = top_h;
@@ -189,14 +190,105 @@ impl SyncoDesktopApp {
             Stroke::new(1.5_f32, theme::INK),
         );
         if let Some(qr) = &self.host_qr {
-            draw_qr_in_rect(body.painter(), qr, qr_box.shrink(8.0));
+            let qr_inner = qr_box.shrink(10.0);
+            if self.qr_hidden {
+                draw_blurred_qr_in_rect(body.painter(), qr, qr_inner);
+            } else {
+                draw_qr_in_rect(body.painter(), qr, qr_inner);
+            }
         }
 
-        // Right column beside QR
-        let rx = qr_box.right() + 12.0;
+        // Small eye toggle icon at top-right corner of the QR box
+        let eye_size = 24.0;
+        let eye_rect = Rect::from_min_size(
+            pos2(qr_box.right() - eye_size - 6.0, qr_box.top() + 6.0),
+            vec2(eye_size, eye_size),
+        );
+        let eye_resp = body.interact(
+            eye_rect,
+            body.id().with("host_qr_eye_toggle"),
+            Sense::click(),
+        );
+        body.painter().circle_filled(
+            eye_rect.center(),
+            eye_size * 0.5,
+            if eye_resp.hovered() {
+                theme::SUBTLE
+            } else {
+                theme::PURE_WHITE
+            },
+        );
+        body.painter().circle_stroke(
+            eye_rect.center(),
+            eye_size * 0.5,
+            Stroke::new(1.2_f32, theme::INK),
+        );
+        // Slashed eye when QR is clear/visible; open eye when QR is blurred
+        draw_eye_icon(
+            body.painter(),
+            eye_rect.center(),
+            6.5,
+            !self.qr_hidden,
+            theme::INK,
+        );
+        if eye_resp.clicked() {
+            self.qr_hidden = !self.qr_hidden;
+        }
+        eye_resp.on_hover_text(if self.qr_hidden {
+            "Show QR code"
+        } else {
+            "Blur QR code"
+        });
+
+        // Right column beside QR: LOOPBACK SOURCE + URI/Copy + END ROOM (no local volume)
+        let rx = qr_box.right() + 14.0;
         let rw = (row_rect.right() - rx).max(120.0);
+        let right_col = Rect::from_min_size(pos2(rx, row_rect.top()), vec2(rw, top_h));
+        let mut right_ui = body.new_child(UiBuilder::new().max_rect(right_col));
+        right_ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
+        right_ui.label(
+            RichText::new("LOOPBACK SOURCE")
+                .font(theme::display_font(9.5))
+                .color(theme::MUTED_INK),
+        );
+        draw_styled_combo(
+            &mut right_ui,
+            "host_loopback_combo_live",
+            rw,
+            &selected_label,
+            |ui| {
+                if ui
+                    .selectable_value(
+                        &mut self.config.preferred_loopback,
+                        String::new(),
+                        "System Loopback — Default Output (WASAPI)",
+                    )
+                    .changed()
+                {
+                    self.config.save();
+                }
+                for dev in &self.devices {
+                    let label = if dev.is_default {
+                        format!("{} (Default)", dev.name)
+                    } else {
+                        dev.name.clone()
+                    };
+                    if ui
+                        .selectable_value(
+                            &mut self.config.preferred_loopback,
+                            dev.name.clone(),
+                            label,
+                        )
+                        .changed()
+                    {
+                        self.config.save();
+                    }
+                }
+            },
+        );
+
         // URI bar with embedded Copy pill
-        let uri_rect = Rect::from_min_size(pos2(rx, row_rect.top() + 2.0), vec2(rw, 34.0));
+        let uri_rect = Rect::from_min_size(pos2(rx, right_col.top() + 56.0), vec2(rw, 34.0));
         body.painter()
             .rect_filled(uri_rect, Rounding::same(17.0), theme::SUBTLE);
         body.painter().rect_stroke(
@@ -247,7 +339,7 @@ impl SyncoDesktopApp {
         }
 
         // END ROOM button
-        let end_rect = Rect::from_min_size(pos2(rx, uri_rect.bottom() + 10.0), vec2(rw, 40.0));
+        let end_rect = Rect::from_min_size(pos2(rx, uri_rect.bottom() + 8.0), vec2(rw, 38.0));
         if centered_neo_button(
             &mut body,
             end_rect,
@@ -261,37 +353,6 @@ impl SyncoDesktopApp {
             self.stop_host();
             return;
         }
-
-        // Local laptop output volume slider (controls Windows speaker volume; listeners keep independent volume)
-        let vol_y = end_rect.bottom() + 20.0;
-        body.painter().text(
-            pos2(rx, vol_y),
-            Align2::LEFT_CENTER,
-            "LOCAL VOL",
-            theme::display_font(9.5),
-            theme::MUTED_INK,
-        );
-        let slider_rect = Rect::from_min_size(
-            pos2(rx + 62.0, vol_y - 10.0),
-            vec2((rw - 102.0).max(40.0), 20.0),
-        );
-        if neo_slider(&mut body, slider_rect, &mut self.global_gain_ui, 0.0..=1.0) {
-            if let Some(engine) = &self.host {
-                let g = self.global_gain_ui as f64;
-                let rt = Arc::clone(&self.rt);
-                rt.block_on(engine.set_global_gain(g));
-            }
-        } else if (self.global_gain_ui - snap.global_gain as f32).abs() > 0.02 {
-            self.global_gain_ui = snap.global_gain.clamp(0.0, 1.0) as f32;
-        }
-        let vol_pct = format!("{}%", (self.global_gain_ui * 100.0).round() as i32);
-        body.painter().text(
-            pos2(rx + rw, vol_y),
-            Align2::RIGHT_CENTER,
-            vol_pct,
-            theme::mono_font(11.0),
-            theme::INK,
-        );
 
         // MEMBERS container filling remaining height cleanly
         let mem_top = if let Some(err) = &snap.capture_error {
