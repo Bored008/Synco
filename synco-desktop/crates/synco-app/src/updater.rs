@@ -1,5 +1,8 @@
 //! Non-blocking Desktop update checker scoped strictly to `Desktop-SHA` / `Desktop-Version`.
 
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
 
@@ -156,6 +159,145 @@ fn extract_notes(body: &str) -> String {
         "Bug fixes and performance improvements.".to_string()
     } else {
         lines.join("\n")
+    }
+}
+
+pub fn spawn_self_update(download_url: String) -> mpsc::Receiver<Result<PathBuf, String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("synco-self-update".into())
+        .spawn(move || {
+            let result = download_update_exe(&download_url);
+            let _ = tx.send(result);
+        })
+        .ok();
+    rx
+}
+
+fn download_update_exe(url: &str) -> Result<PathBuf, String> {
+    let staged = staged_update_path();
+    let _ = fs::remove_file(&staged);
+
+    #[cfg(windows)]
+    let status = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("curl.exe")
+            .args([
+                "-fsSL",
+                "--max-time",
+                "120",
+                "-H",
+                "User-Agent: Synco-Desktop",
+                "-o",
+            ])
+            .arg(&staged)
+            .arg(url)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| format!("Failed to start download: {e}"))?
+    };
+    #[cfg(not(windows))]
+    let status = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "120",
+            "-H",
+            "User-Agent: Synco-Desktop",
+            "-o",
+        ])
+        .arg(&staged)
+        .arg(url)
+        .status()
+        .map_err(|e| format!("Failed to start download: {e}"))?;
+
+    if !status.success() {
+        let _ = fs::remove_file(&staged);
+        return Err("Download failed. Check your connection and try again.".into());
+    }
+
+    let meta = fs::metadata(&staged).map_err(|e| format!("Downloaded file missing: {e}"))?;
+    if meta.len() < 100_000 {
+        let _ = fs::remove_file(&staged);
+        return Err("Downloaded file appears incomplete.".into());
+    }
+
+    let mut magic = [0u8; 2];
+    let mut file = fs::File::open(&staged).map_err(|e| format!("Could not read update: {e}"))?;
+    file.read_exact(&mut magic)
+        .map_err(|e| format!("Could not verify update: {e}"))?;
+    if &magic != b"MZ" {
+        let _ = fs::remove_file(&staged);
+        return Err("Downloaded file is not a valid Windows executable.".into());
+    }
+
+    Ok(staged)
+}
+
+fn staged_update_path() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("Synco-Desktop.exe.new");
+            if fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&candidate)
+                .is_ok()
+            {
+                let _ = fs::remove_file(&candidate);
+                return candidate;
+            }
+        }
+    }
+    std::env::temp_dir().join("Synco-Desktop-update.exe")
+}
+
+pub fn apply_update_and_relaunch(staged_path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let current_exe =
+            std::env::current_exe().map_err(|e| format!("Could not locate current app: {e}"))?;
+        let script_path = std::env::temp_dir().join("synco_self_update.cmd");
+        let staged_str = staged_path.to_string_lossy();
+        let target_str = current_exe.to_string_lossy();
+
+        let script = format!(
+            "@echo off\r\n\
+             timeout /t 2 /nobreak >nul\r\n\
+             set RETRY=0\r\n\
+             :loop\r\n\
+             move /y \"{staged_str}\" \"{target_str}\" >nul 2>&1\r\n\
+             if errorlevel 1 (\r\n\
+                 set /a RETRY+=1\r\n\
+                 if %RETRY% LSS 10 (\r\n\
+                     timeout /t 1 /nobreak >nul\r\n\
+                     goto loop\r\n\
+                 )\r\n\
+                 exit /b 1\r\n\
+             )\r\n\
+             start \"\" \"{target_str}\"\r\n\
+             del \"%~f0\" >nul 2>&1\r\n"
+        );
+        fs::write(&script_path, script)
+            .map_err(|e| format!("Could not write updater script: {e}"))?;
+
+        Command::new("cmd.exe")
+            .args(["/C"])
+            .arg(&script_path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Could not launch updater: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = staged_path;
+        Err("In-app self-update is only supported on Windows.".into())
     }
 }
 

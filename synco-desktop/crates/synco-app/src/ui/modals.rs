@@ -181,30 +181,64 @@ impl SyncoDesktopApp {
                         .font(theme::body_font(12.0))
                         .color(theme::MUTED_INK),
                 );
+                if self.update_downloading {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Downloading update… app will restart automatically.")
+                            .font(theme::body_font(11.5))
+                            .color(theme::HOST_COBALT),
+                    );
+                }
+                if let Some(err) = &self.update_error {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(err)
+                            .font(theme::body_font(11.5))
+                            .color(theme::DANGER_RED),
+                    );
+                }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(theme::neo_button(
-                            "Download EXE",
-                            theme::HOST_CORAL,
-                            theme::INK,
-                            vec2(138.0, 34.0),
-                            999.0,
-                        ))
-                        .clicked()
+                    if !self.update_downloading
+                        && ui
+                            .add(theme::neo_button(
+                                "Update & Restart",
+                                theme::HOST_CORAL,
+                                theme::INK,
+                                vec2(154.0, 34.0),
+                                999.0,
+                            ))
+                            .clicked()
+                    {
+                        self.update_error = None;
+                        self.update_downloading = true;
+                        self.update_download_rx =
+                            Some(crate::updater::spawn_self_update(info.download_url.clone()));
+                    }
+                    if self.update_error.is_some()
+                        && ui
+                            .add(theme::neo_button(
+                                "Open Browser",
+                                theme::PURE_WHITE,
+                                theme::INK,
+                                vec2(116.0, 34.0),
+                                999.0,
+                            ))
+                            .clicked()
                     {
                         crate::updater::open_url(&info.download_url);
                         dismiss = true;
                     }
-                    if ui
-                        .add(theme::neo_button(
-                            "Later",
-                            theme::PURE_WHITE,
-                            theme::INK,
-                            vec2(86.0, 34.0),
-                            999.0,
-                        ))
-                        .clicked()
+                    if !self.update_downloading
+                        && ui
+                            .add(theme::neo_button(
+                                "Later",
+                                theme::PURE_WHITE,
+                                theme::INK,
+                                vec2(86.0, 34.0),
+                                999.0,
+                            ))
+                            .clicked()
                     {
                         dismiss = true;
                     }
@@ -212,6 +246,7 @@ impl SyncoDesktopApp {
             });
         if dismiss {
             self.available_update = None;
+            self.update_error = None;
         }
     }
 }

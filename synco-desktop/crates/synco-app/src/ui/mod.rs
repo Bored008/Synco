@@ -48,6 +48,9 @@ pub struct SyncoDesktopApp {
     copied_until: Option<Instant>,
     show_profile: bool,
     update_rx: Option<std::sync::mpsc::Receiver<Option<DesktopUpdateInfo>>>,
+    update_download_rx: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    update_downloading: bool,
+    update_error: Option<String>,
     available_update: Option<DesktopUpdateInfo>,
     global_gain_ui: f32,
     local_gain_ui: f32,
@@ -79,6 +82,9 @@ impl SyncoDesktopApp {
             copied_until: None,
             show_profile: false,
             update_rx: Some(spawn_update_check()),
+            update_download_rx: None,
+            update_downloading: false,
+            update_error: None,
             available_update: None,
             global_gain_ui: 1.0,
             local_gain_ui: 1.0,
@@ -174,6 +180,27 @@ impl eframe::App for SyncoDesktopApp {
             if let Ok(result) = rx.try_recv() {
                 self.available_update = result;
                 self.update_rx = None;
+            }
+        }
+        if let Some(rx) = &self.update_download_rx {
+            if let Ok(result) = rx.try_recv() {
+                self.update_download_rx = None;
+                self.update_downloading = false;
+                match result {
+                    Ok(staged) => match crate::updater::apply_update_and_relaunch(&staged) {
+                        Ok(()) => {
+                            self.stop_host();
+                            self.stop_listener();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(e) => {
+                            self.update_error = Some(e);
+                        }
+                    },
+                    Err(e) => {
+                        self.update_error = Some(e);
+                    }
+                }
             }
         }
         let has_live = self.host.is_some() || self.listener.is_some();
