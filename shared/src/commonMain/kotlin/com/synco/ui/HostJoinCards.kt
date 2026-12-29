@@ -250,6 +250,8 @@ private fun HostModePill(
 @Composable
 internal fun JoinRoomCard(
     isListenerActive: Boolean,
+    listenerStatusBadge: String? = null,
+    joinedRoomName: String? = null,
     joinedRoomLink: String?,
     discoveredRooms: List<String>,
     hostIpText: String,
@@ -309,7 +311,7 @@ internal fun JoinRoomCard(
                     }
                 }
                 StickerBadge(
-                    text = if (isListenerActive) "JOINED" else "NEW",
+                    text = listenerStatusBadge ?: if (isListenerActive) "JOINED" else "NEW",
                     backgroundColor = SyncoPalette.JoinLavender,
                     contentColor = SyncoPalette.Ink,
                     rotationDegrees = -4f,
@@ -556,10 +558,15 @@ internal fun JoinRoomCard(
                                     if (index > 0) {
                                         HorizontalDivider(color = SyncoPalette.Hairline)
                                     }
+                                    val isThisRoomJoined = isListenerActive &&
+                                        !joinedRoomName.isNullOrBlank() &&
+                                        room.equals(joinedRoomName, ignoreCase = true)
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { onSelectRoom(room) }
+                                            .clickable(enabled = !isThisRoomJoined) {
+                                                onSelectRoom(room)
+                                            }
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
@@ -593,13 +600,21 @@ internal fun JoinRoomCard(
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Surface(
                                             shape = SyncoShapes.Pill,
-                                            color = SyncoPalette.HostCobalt,
+                                            color = if (isThisRoomJoined) {
+                                                SyncoPalette.JoinMint
+                                            } else {
+                                                SyncoPalette.HostCobalt
+                                            },
                                             border = SyncoPalette.InkBorder,
                                         ) {
                                             Text(
-                                                text = "JOIN",
+                                                text = if (isThisRoomJoined) "JOINED" else "JOIN",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = SyncoPalette.PureWhite,
+                                                color = if (isThisRoomJoined) {
+                                                    SyncoPalette.Ink
+                                                } else {
+                                                    SyncoPalette.PureWhite
+                                                },
                                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                                             )
                                         }

@@ -40,6 +40,7 @@ class TcpControlClient(
             }
             s.setPerformancePreferences(0, 2, 0)
             s.tcpNoDelay = true
+            s.keepAlive = true
             s.connect(InetSocketAddress(host, port), connectTimeoutMs)
             val inStream = DataInputStream(BufferedInputStream(s.getInputStream()))
             val outStream = DataOutputStream(BufferedOutputStream(s.getOutputStream()))

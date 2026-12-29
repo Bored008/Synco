@@ -6,8 +6,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -48,7 +53,10 @@ import com.synco.ui.SyncoScreen
 import com.synco.ui.SyncoTheme
 import com.synco.update.AppUpdater
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.Inet4Address
@@ -85,6 +93,10 @@ class MainActivity : ComponentActivity() {
     private var djInviteDismissed by mutableStateOf(false)
     private var isDjSharing by mutableStateOf(false)
     private var discoveredRoomsMap by mutableStateOf<Map<String, NsdDiscovery.DiscoveredRoom>>(emptyMap())
+    private var discoveredRoomLastSeenMs = mutableMapOf<String, Long>()
+    private var refreshLoopJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastDiscoveryRestartMs = 0L
     private var availableUpdate by mutableStateOf<AppUpdater.UpdateInfo?>(null)
     private var updateDownloading by mutableStateOf(false)
     private var updateProgress by mutableIntStateOf(0)
@@ -311,6 +323,18 @@ class MainActivity : ComponentActivity() {
                     val savedRoomLabel = lastRoom?.let { room ->
                         room.name.ifBlank { room.host }
                     }
+                    val activeJoinedRoomName = if (sessionState.isListenerActive) {
+                        val parsedLink = joinedRoomLink?.let { RoomLink.parse(it) }
+                        val matchByIp = parsedLink?.host?.takeIf { it.isNotBlank() }?.let { hostIp ->
+                            discoveredRoomsMap.values.firstOrNull { it.hostIp == hostIp }?.serviceName
+                        }
+                        matchByIp
+                            ?: (sessionState as? SessionState.Listening)?.hostName
+                            ?: (sessionState as? SessionState.Syncing)?.hostName
+                            ?: parsedLink?.name
+                    } else {
+                        null
+                    }
 
                     Column(
                         modifier = Modifier
@@ -353,6 +377,7 @@ class MainActivity : ComponentActivity() {
                             roomMembers = roomMembers,
                             latencyTelemetry = latencyTelemetry,
                             joinedRoomLink = joinedRoomLink,
+                            joinedRoomName = activeJoinedRoomName,
                             exclusiveAudio = exclusiveAudio,
                             onExclusiveAudioChange = { onExclusiveAudioChanged(it) },
                             pauseOnDisconnect = pauseOnDisconnect,
@@ -390,23 +415,112 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        startDiscoverySession()
+        registerConnectivityCallback()
+        startPeriodicRefresh()
+    }
+
+    override fun onStop() {
+        stopPeriodicRefresh()
+        unregisterConnectivityCallback()
+        nsdDiscovery.stopDiscovery()
+        super.onStop()
+    }
+
+    private fun startDiscoverySession() {
+        lastDiscoveryRestartMs = SystemClock.elapsedRealtime()
         nsdDiscovery.startDiscovery(
             onRoomFound = { room ->
+                val now = SystemClock.elapsedRealtime()
                 runOnUiThread {
+                    discoveredRoomLastSeenMs[room.serviceName] = now
                     discoveredRoomsMap = discoveredRoomsMap + (room.serviceName to room)
                 }
             },
             onRoomLost = { serviceName ->
                 runOnUiThread {
+                    discoveredRoomLastSeenMs.remove(serviceName)
                     discoveredRoomsMap = discoveredRoomsMap - serviceName
                 }
             },
         )
     }
 
-    override fun onStop() {
-        nsdDiscovery.stopDiscovery()
-        super.onStop()
+    private fun refreshConnectivityAndRooms(forceDiscoveryRestart: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (sessionState.isHosting) {
+            roomLink = buildRoomLink(currentRoomName(), ephemeralHotspotState)
+        }
+        val activeJoinedHost = if (sessionState.isListenerActive) {
+            joinedRoomLink?.let { RoomLink.parse(it)?.host }
+        } else {
+            null
+        }
+        val staleKeys = discoveredRoomLastSeenMs.entries
+            .filter { (name, lastSeen) ->
+                val roomHost = discoveredRoomsMap[name]?.hostIp
+                now - lastSeen > STALE_ROOM_TTL_MS && roomHost != activeJoinedHost
+            }
+            .map { it.key }
+        if (staleKeys.isNotEmpty()) {
+            staleKeys.forEach { discoveredRoomLastSeenMs.remove(it) }
+            discoveredRoomsMap = discoveredRoomsMap - staleKeys.toSet()
+        }
+        if (forceDiscoveryRestart || now - lastDiscoveryRestartMs >= DISCOVERY_REFRESH_MS) {
+            if (now - lastDiscoveryRestartMs >= MIN_DISCOVERY_RESTART_GAP_MS) {
+                startDiscoverySession()
+            }
+        }
+    }
+
+    private fun startPeriodicRefresh() {
+        refreshLoopJob?.cancel()
+        refreshLoopJob = lifecycleScope.launch {
+            while (isActive) {
+                delay(DISCOVERY_REFRESH_MS)
+                refreshConnectivityAndRooms(forceDiscoveryRestart = true)
+            }
+        }
+    }
+
+    private fun stopPeriodicRefresh() {
+        refreshLoopJob?.cancel()
+        refreshLoopJob = null
+    }
+
+    private fun registerConnectivityCallback() {
+        unregisterConnectivityCallback()
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                runOnUiThread { refreshConnectivityAndRooms(forceDiscoveryRestart = true) }
+            }
+
+            override fun onLost(network: Network) {
+                runOnUiThread {
+                    discoveredRoomLastSeenMs.clear()
+                    discoveredRoomsMap = emptyMap()
+                    refreshConnectivityAndRooms(forceDiscoveryRestart = true)
+                }
+            }
+        }
+        networkCallback = callback
+        runCatching {
+            cm.registerNetworkCallback(request, callback)
+        }.onFailure {
+            networkCallback = null
+        }
+    }
+
+    private fun unregisterConnectivityCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        }
     }
 
     override fun onDestroy() {
@@ -796,5 +910,11 @@ class MainActivity : ComponentActivity() {
                 updateError = e.message ?: "Failed to download update."
             }
         }
+    }
+
+    companion object {
+        private const val DISCOVERY_REFRESH_MS = 15_000L
+        private const val STALE_ROOM_TTL_MS = 35_000L
+        private const val MIN_DISCOVERY_RESTART_GAP_MS = 2_000L
     }
 }

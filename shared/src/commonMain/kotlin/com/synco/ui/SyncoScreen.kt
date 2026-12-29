@@ -74,6 +74,7 @@ fun SyncoScreen(
     roomMembers: List<RoomMember> = emptyList(),
     latencyTelemetry: LatencyTelemetry = LatencyTelemetry(),
     joinedRoomLink: String? = null,
+    joinedRoomName: String? = null,
     exclusiveAudio: Boolean = true,
     onExclusiveAudioChange: (Boolean) -> Unit = {},
     pauseOnDisconnect: Boolean = true,
@@ -146,6 +147,14 @@ fun SyncoScreen(
                     )
                     JoinRoomCard(
                         isListenerActive = isListenerActive,
+                        listenerStatusBadge = when (sessionState) {
+                            is SessionState.Listening -> "JOINED"
+                            is SessionState.Syncing -> "SYNCING"
+                            is SessionState.Connecting -> "JOINING"
+                            is SessionState.Reconnecting -> "RETRY"
+                            else -> "NEW"
+                        },
+                        joinedRoomName = joinedRoomName,
                         joinedRoomLink = joinedRoomLink,
                         discoveredRooms = discoveredRooms,
                         hostIpText = hostIpText,

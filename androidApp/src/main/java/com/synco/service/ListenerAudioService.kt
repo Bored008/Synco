@@ -98,6 +98,8 @@ class ListenerAudioService : Service() {
     @Volatile
     private var hotspotCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile
+    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
     private var boundNetwork: Network? = null
     @Volatile
     private var currentHostIp: String = ""
@@ -106,6 +108,7 @@ class ListenerAudioService : Service() {
     @Volatile
     private var kickedByHost: Boolean = false
     private val callbackLock = Any()
+    private val stopPosted = AtomicBoolean(false)
 
     private val djUplink by lazy {
         DjUplinkController(
@@ -274,11 +277,12 @@ class ListenerAudioService : Service() {
     }
 
     override fun onDestroy() {
-        if (running.get() || hotspotCallback != null || audioTransport != null || controlClient != null) {
+        if (running.get() || hotspotCallback != null || wifiCallback != null || audioTransport != null || controlClient != null) {
             stopSession()
         } else {
             focusController.release()
             unregisterHotspotCallback()
+            unregisterWifiCallback()
             stopNativeEngine()
         }
         if (becomingNoisyRegistered) {
@@ -374,7 +378,8 @@ class ListenerAudioService : Service() {
 
             override fun onLost(network: Network) {
                 if (boundNetwork == network && running.get()) {
-                    Log.w(TAG, "Temporary hotspot network lost")
+                    Log.w(TAG, "Temporary hotspot network lost; disconnecting session")
+                    disconnectAndStop()
                 }
             }
         }
@@ -412,6 +417,73 @@ class ListenerAudioService : Service() {
         }
     }
 
+    private fun registerWifiCallback() {
+        unregisterWifiCallback()
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) {
+                val isActive = synchronized(callbackLock) { wifiCallback === this }
+                if (!isActive || !running.get()) return
+                if (!hasActiveWifiNetwork(cm)) {
+                    Log.w(TAG, "Wi-Fi/hotspot connection lost; disconnecting session")
+                    disconnectAndStop()
+                }
+            }
+        }
+        synchronized(callbackLock) {
+            wifiCallback = callback
+        }
+        runCatching {
+            cm.registerNetworkCallback(request, callback)
+        }.onFailure {
+            Log.w(TAG, "Failed to register Wi-Fi NetworkCallback", it)
+            synchronized(callbackLock) {
+                if (wifiCallback === callback) {
+                    wifiCallback = null
+                }
+            }
+        }
+    }
+
+    private fun unregisterWifiCallback() {
+        val cb = synchronized(callbackLock) {
+            val current = wifiCallback
+            wifiCallback = null
+            current
+        }
+        if (cb != null) {
+            runCatching {
+                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+            }.onFailure {
+                Log.w(TAG, "Failed to unregister Wi-Fi NetworkCallback", it)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hasActiveWifiNetwork(cm: ConnectivityManager): Boolean {
+        return cm.allNetworks.any { net ->
+            val caps = cm.getNetworkCapabilities(net)
+            caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        }
+    }
+
+    private fun disconnectAndStop(errorMessage: String? = null) {
+        if (!stopPosted.compareAndSet(false, true)) return
+        if (!errorMessage.isNullOrBlank()) {
+            _state.value = SessionState.Error(errorMessage)
+        }
+        running.set(false)
+        runCatching { controlClient?.close() }
+        mainHandler.post {
+            stopSession(preserveError = !errorMessage.isNullOrBlank())
+            stopSelf()
+        }
+    }
+
     private fun applyEffectiveGain() {
         val noisy = mutedByNoisy.get()
         val djSharing = mutedByDjSharing.get()
@@ -440,6 +512,7 @@ class ListenerAudioService : Service() {
         stopSession(keepHotspotCallback = keepHotspotCallback)
 
         kickedByHost = false
+        stopPosted.set(false)
         currentHostIp = hostIp
         currentActiveSourceId = ""
         _localClientId.value = clientId
@@ -479,6 +552,9 @@ class ListenerAudioService : Service() {
         }
         audioTransport = transport
         running.set(true)
+        if (network == null) {
+            registerWifiCallback()
+        }
         if (exclusiveAudio) {
             focusController.registerPlaybackCallbackIfNeeded()
             focusController.requestFocus()
@@ -518,6 +594,7 @@ class ListenerAudioService : Service() {
         if (!keepHotspotCallback) {
             unregisterHotspotCallback()
         }
+        unregisterWifiCallback()
 
         val client = controlClient
         controlClient = null
@@ -583,12 +660,16 @@ class ListenerAudioService : Service() {
 
     private fun runControlLoop(hostIp: String, localAudioPort: Int, network: Network?) {
         var backoffMs = RECONNECT_INITIAL_MS
+        var failedAttempts = 0
         while (running.get()) {
             val client = TcpControlClient(hostIp, WireProtocol.CONTROL_PORT, network = network)
             controlClient = client
+            var hadSession = false
             try {
                 client.connect()
                 backoffMs = RECONNECT_INITIAL_MS
+                failedAttempts = 0
+                hadSession = true
                 val joinMsg = ControlMessage.Join(
                     clientId = clientId,
                     deviceName = clientDisplayName,
@@ -679,7 +760,6 @@ class ListenerAudioService : Service() {
             } catch (e: IOException) {
                 if (running.get()) {
                     Log.w(TAG, "Control connection lost (${e.message}); retrying in ${backoffMs}ms")
-                    _state.value = SessionState.Reconnecting(hostIp)
                 }
             } finally {
                 if (controlClient === client) {
@@ -689,6 +769,19 @@ class ListenerAudioService : Service() {
             }
 
             if (!running.get()) break
+            failedAttempts += 1
+            _roomMembers.value = emptyList()
+            synchronized(kalman) {
+                kalman.reset()
+            }
+            if (hadSession) {
+                _state.value = SessionState.Reconnecting(hostIp)
+            }
+            if (failedAttempts >= MAX_RECONNECT_ATTEMPTS) {
+                Log.w(TAG, "Host $hostIp unreachable after $failedAttempts attempts; disconnecting")
+                disconnectAndStop("Disconnected from host")
+                break
+            }
             try {
                 Thread.sleep(backoffMs)
             } catch (_: InterruptedException) {
@@ -699,6 +792,7 @@ class ListenerAudioService : Service() {
     }
 
     private fun runSyncLoop(syncClient: UdpSyncClient) {
+        var consecutiveFailures = 0
         while (running.get()) {
             val best = try {
                 syncClient.runBurst(kalman)
@@ -714,6 +808,7 @@ class ListenerAudioService : Service() {
                 kalman.isConverged to kalman.driftUsPerSec
             }
             if (best != null) {
+                consecutiveFailures = 0
                 val rttMs = ((best.maxErrorUs * 2.0) / 1000.0).toFloat().coerceAtLeast(0f)
                 val snapshot = synchronized(latencySamples) {
                     if (latencySamples.size >= MAX_LATENCY_SAMPLES) {
@@ -728,12 +823,18 @@ class ListenerAudioService : Service() {
                     driftUsPerSec = driftUsPerSec,
                     isLocked = converged,
                 )
+                val currentState = _state.value
+                if (converged && currentState is SessionState.Syncing) {
+                    _state.value = SessionState.Listening(currentState.hostName)
+                }
+            } else {
+                consecutiveFailures += 1
+                if (consecutiveFailures >= MAX_SYNC_FAILURES && controlClient != null) {
+                    Log.w(TAG, "No sync response after $consecutiveFailures bursts; closing stale control socket")
+                    runCatching { controlClient?.close() }
+                }
             }
-            if (converged && _state.value !is SessionState.Listening) {
-                val hostName = (_state.value as? SessionState.Syncing)?.hostName
-                _state.value = SessionState.Listening(hostName)
-            }
-            val sleepMs = if (converged) SYNC_INTERVAL_MS else SYNC_RETRY_MS
+            val sleepMs = if (converged && best != null) SYNC_INTERVAL_MS else SYNC_RETRY_MS
             try {
                 Thread.sleep(sleepMs)
             } catch (_: InterruptedException) {
@@ -1021,10 +1122,12 @@ class ListenerAudioService : Service() {
         private const val PAUSE_REASON_OTHER_APP = "Paused for another app"
         private const val PAUSE_REASON_DISCONNECTED = "Muted: headset disconnected"
         private const val SYNC_RETRY_MS = 250L
-        private const val SYNC_INTERVAL_MS = 10_000L
+        private const val SYNC_INTERVAL_MS = 5_000L
         private const val MAX_LATENCY_SAMPLES = 30
         private const val RECONNECT_INITIAL_MS = 500L
         private const val RECONNECT_MAX_MS = 8_000L
+        private const val MAX_RECONNECT_ATTEMPTS = 3
+        private const val MAX_SYNC_FAILURES = 3
         private const val THREAD_JOIN_TIMEOUT_MS = 500L
         private const val MAX_PLC_FRAMES = 1
         private const val MIN_DRIFT_RATIO = 0.995
